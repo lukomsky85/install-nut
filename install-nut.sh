@@ -3,6 +3,69 @@
 set -euo pipefail
 [ "$EUID" -eq 0 ] || { echo "Запустите через sudo"; exit 1; }
 
+VERSION="0.2.0"
+VERSION_FILE=/etc/nut/web-dashboard-version
+
+usage() {
+  cat <<EOF
+NUT Web Dashboard $VERSION
+Использование:
+  sudo bash install-nut.sh                 Установка или безопасное обновление
+  sudo PORT=9090 bash install-nut.sh       Установка на другой порт
+  sudo bash install-nut.sh check           Проверка без изменения файлов
+  sudo bash install-nut.sh ssl             Включить HTTPS
+  sudo bash install-nut.sh node IP         Настроить удалённый узел NUT
+  sudo bash install-nut.sh add UPS@IP      Добавить ИБП на главном сервере
+EOF
+}
+
+check_dashboard() {
+  local failed=0 service
+  echo "NUT Web Dashboard: проверка установки"
+  if [ -f "$VERSION_FILE" ]; then
+    echo "Версия: $(cat "$VERSION_FILE")"
+  else
+    echo "Предупреждение: версия панели не записана"
+  fi
+  for service in nginx nut-login fcgiwrap.socket; do
+    if systemctl is-active --quiet "$service"; then
+      echo "OK: служба $service"
+    else
+      echo "ОШИБКА: служба $service не активна"
+      failed=1
+    fi
+  done
+  if nginx -t; then echo "OK: конфигурация nginx"; else failed=1; fi
+  if python3 - <<'PY'
+import ast
+from pathlib import Path
+for path in ("/usr/local/bin/nut-login.py", "/usr/local/bin/nut-log.py"):
+    ast.parse(Path(path).read_text(), filename=path)
+PY
+  then
+    echo "OK: Python-компоненты"
+  else
+    echo "ОШИБКА: Python-компоненты"
+    failed=1
+  fi
+  if command -v upsc >/dev/null && upsc -l >/dev/null 2>&1; then
+    echo "ИБП, видимые NUT:"
+    upsc -l || true
+  else
+    echo "Предупреждение: NUT не возвращает список ИБП; проверьте ups.conf и драйверы"
+  fi
+  return "$failed"
+}
+
+if [ "${1:-}" = help ] || [ "${1:-}" = --help ] || [ "${1:-}" = -h ]; then
+  usage
+  exit 0
+fi
+if [ "${1:-}" = check ]; then
+  check_dashboard
+  exit
+fi
+
 # ---- HTTPS ----
 enable_ssl() {
   local N=/etc/nginx/sites-available/nut D=/etc/nginx/nut-ssl SAN ip
@@ -72,17 +135,44 @@ if [ "${1:-}" = add ]; then
   echo "Добавлен $UPS"
   exit 0
 fi
-[ -z "${1:-}" ] || { echo "Режимы: без аргументов, ssl, node, add"; exit 1; }
+[ -z "${1:-}" ] || { usage; exit 1; }
+
+for cmd in apt-get systemctl ss; do
+  command -v "$cmd" >/dev/null || { echo "Не найдена команда: $cmd"; exit 1; }
+done
 
 PORT="${PORT:-8080}"
+[[ "$PORT" =~ ^[0-9]+$ ]] && (( PORT >= 1 && PORT <= 65535 )) || {
+  echo "PORT должен быть числом от 1 до 65535"; exit 1;
+}
 
-busy="$(ss -ltnpH "sport = :$PORT")"
-if [ -n "$busy" ] && ! grep -q nginx <<<"$busy"; then
-  echo "Порт $PORT занят не nginx, ничего не меняю:"; echo "$busy"; exit 1
+N=/etc/nginx/sites-available/nut
+panel_on_port=0
+if [ -f "$N" ] && grep -qE "^[[:space:]]*listen[[:space:]]+$PORT([[:space:]]|;)" "$N"; then
+  panel_on_port=1
 fi
 
-BK="/root/nut-backup-$(date +%Y%m%d-%H%M%S)"; mkdir -p "$BK"
+busy="$(ss -ltnpH "sport = :$PORT")"
+if [ -n "$busy" ]; then
+  if ! grep -q nginx <<<"$busy"; then
+    echo "Порт $PORT занят не nginx, ничего не меняю:"; echo "$busy"; exit 1
+  fi
+  if [ "$panel_on_port" -ne 1 ]; then
+    echo "Порт $PORT уже занят nginx другим сайтом. Выберите другой PORT:"; echo "$busy"; exit 1
+  fi
+  echo "Обнаружена существующая установка панели: выполняется обновление"
+fi
+if [ -f "$N" ] && [ "$panel_on_port" -ne 1 ]; then
+  echo "Конфиг $N уже существует, но не слушает порт $PORT."
+  echo "Ничего не меняю. Укажите текущий PORT панели или измените конфигурацию вручную."
+  exit 1
+fi
+
+BK="/root/nut-backup-$(date +%Y%m%d-%H%M%S)-$$"
+mkdir -p "$BK"
+printf 'version=%s\ncreated=%s\n' "$VERSION" "$(date --iso-8601=seconds)" > "$BK/manifest.txt"
 for p in /etc/nut /etc/nginx /usr/local/bin/nut-*; do [ -e "$p" ] && cp -a "$p" "$BK/"; done
+trap 'rc=$?; echo "Установка прервана (код $rc). Резервная копия: $BK" >&2; exit "$rc"' ERR
 
 apt-get update
 apt-get install -y nut nut-cgi nginx fcgiwrap curl python3
@@ -134,6 +224,8 @@ footer a{color:var(--muted)}
 .chart{color:var(--muted);font-size:13px}
 .chart svg{display:block;width:100%;height:80px;margin-top:4px;background:#0a1b2a;border-radius:8px}
 .chart path{fill:none;stroke:var(--c);stroke-width:2;stroke-linecap:round;vector-effect:non-scaling-stroke}
+.freshness{margin-top:18px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;color:var(--muted);background:#0a1b2a}
+.ups.is-stale .stats,.ups.is-stale .ring{opacity:.62}
 </style>
 </head>
 <body>
@@ -151,7 +243,7 @@ footer a{color:var(--muted)}
       <div class="name">@HOSTLINK@</div>
       <div class="model">@VAR ups.model@</div>
     </div>
-    <div class="badge" data-status="@VAR ups.status@"><i class="dot"></i><span>@STATUS@</span></div>
+    <div class="badge" data-status="@VAR ups.status@" data-driver-state="@VAR driver.state@"><i class="dot"></i><span>@STATUS@</span></div>
   </div>
   <div class="body">
     <div class="ring"><div>Заряд батареи<b class="charge">@IFSUPP battery.charge@@VAR battery.charge@@ELSE@—@ENDIF@</b>процентов</div></div>
@@ -163,6 +255,7 @@ footer a{color:var(--muted)}
       <div class="s"><span>Температура</span><b>@IFSUPP ups.temperature@@UPSTEMP@@ELSE@—@ENDIF@</b><small>°C</small></div>
     </div>
   </div>
+  <div class="freshness" role="status" aria-live="polite" hidden></div>
 </section>
 @ENDFOR@
 
@@ -174,15 +267,36 @@ footer a{color:var(--muted)}
 <footer>Network UPS Tools @VERSION@<br>Обновление через <span id="t">10</span> с. <a href="upsstats.cgi">Обновить сейчас</a></footer>
 </main>
 <script>
+function nutClassify(rawStatus,driverState,charge){
+  var raw=String(rawStatus||'').trim(),upper=raw.toUpperCase();
+  var driver=String(driverState||'').trim().toLowerCase();
+  var flags=upper?upper.split(/\s+/):[],has=function(f){return flags.indexOf(f)>-1};
+  var value=Number(charge),hasCharge=isFinite(value);
+  function result(kind,label,color,note){return {kind:kind,label:label,color:color,note:note||'',stale:!!note}}
+  if(driver.indexOf('reconnect')!==-1||has('DATASTALE')||has('STALE'))
+    return result('stale','УСТАРЕВШИЕ ДАННЫЕ','#ffc247','NUT сообщает, что данные устарели. Последние значения показаны только для справки.');
+  if(driver==='stopped'||has('NOCOMM')||has('COMMBAD')||!flags.length||/NOT SUPPORTED|NOT AVAILABLE|DRIVER NOT CONNECTED|ERROR|UNKNOWN/.test(upper))
+    return result('nocomm','НЕТ СВЯЗИ','#86a6bd','Нет связи с драйвером ИБП. Проверьте службу NUT и подключение устройства.');
+  if(has('OFF'))return result('off','ВЫКЛЮЧЕН','#ff5d6c');
+  if(has('RB'))return result('replace','ЗАМЕНИТЕ БАТАРЕЮ','#ff5d6c');
+  if(has('FSD')||has('LB')||(hasCharge&&value<20))return result('low','НИЗКИЙ ЗАРЯД','#ff5d6c');
+  if(has('OVER'))return result('overload','ПЕРЕГРУЗКА','#ff5d6c');
+  if(has('OB')||has('DISCHRG'))return result('onbattery','ОТ БАТАРЕИ','#ffc247');
+  if(has('OL'))return result('online','ONLINE','#3df5b0');
+  return result('unknown','НЕТ ДАННЫХ','#86a6bd','NUT вернул неизвестное состояние: '+raw);
+}
 document.querySelectorAll('.ups').forEach(function(u){
-  var flags=u.querySelector('.badge').dataset.status.split(' ');
-  var has=function(f){return flags.indexOf(f)>-1};
+  var badge=u.querySelector('.badge');
   var charge=parseFloat(u.querySelector('.charge').textContent);
   var load=parseFloat(u.querySelector('.load').textContent);
-  var color='#3df5b0';
-  if(!has('OL')||has('OB')||has('RB')||has('OVER'))color='#ffc247';
-  if(has('LB')||has('FSD')||has('OFF')||charge<20||!flags[0])color='#ff5d6c';
-  u.style.setProperty('--c',color);
+  var state=nutClassify(badge.dataset.status,badge.dataset.driverState,charge);
+  u.style.setProperty('--c',state.color);
+  u.classList.toggle('is-stale',state.stale);
+  badge.dataset.kind=state.kind;
+  badge.querySelector('span').textContent=state.label;
+  badge.title='ups.status: '+(badge.dataset.status||'—')+'\ndriver.state: '+(badge.dataset.driverState||'—');
+  var note=u.querySelector('.freshness');
+  if(note){note.hidden=!state.note;note.textContent=state.note}
   u.querySelectorAll('.s').forEach(function(s){
     var v=s.querySelector('b').textContent.trim();
     if(v==='—'||v==='00:00:00'||v==='Not supported')s.style.display='none';
@@ -191,7 +305,8 @@ document.querySelectorAll('.ups').forEach(function(u){
   if(m.textContent.trim()==='Not supported')m.style.display='none';
   u.querySelector('.ring').style.setProperty('--p',charge||0);
   u.querySelector('.bar i').style.width=Math.min(load||0,100)+'%';
-  if(has('OB'))u.querySelector('.dot').animate([{opacity:1},{opacity:.2},{opacity:1}],{duration:1200,iterations:Infinity});
+  if(state.kind==='onbattery'&&!window.matchMedia('(prefers-reduced-motion: reduce)').matches)
+    u.querySelector('.dot').animate([{opacity:1},{opacity:.2},{opacity:1}],{duration:1200,iterations:Infinity});
 });
 function chart(box,title,unit,hist,i){
   var pts=hist.filter(function(r){return r[i]!==null});
@@ -287,6 +402,8 @@ footer a{color:var(--muted)}
 .chart{color:var(--muted);font-size:13px}
 .chart svg{display:block;width:100%;height:80px;margin-top:4px;background:#0a1b2a;border-radius:8px}
 .chart path{fill:none;stroke:var(--c);stroke-width:2;stroke-linecap:round;vector-effect:non-scaling-stroke}
+.freshness{margin-top:18px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;color:var(--muted);background:#0a1b2a}
+.ups.is-stale .stats,.ups.is-stale .ring{opacity:.62}
 </style>
 </head>
 <body>
@@ -304,7 +421,7 @@ footer a{color:var(--muted)}
       <div class="name">@HOSTDESC@</div>
       <div class="model">@VAR ups.model@</div>
     </div>
-    <div class="badge" data-status="@VAR ups.status@"><i class="dot"></i><span>@STATUS@</span></div>
+    <div class="badge" data-status="@VAR ups.status@" data-driver-state="@VAR driver.state@"><i class="dot"></i><span>@STATUS@</span></div>
   </div>
   <div class="body">
     <div class="ring"><div>Заряд батареи<b class="charge">@IFSUPP battery.charge@@VAR battery.charge@@ELSE@—@ENDIF@</b>процентов</div></div>
@@ -320,6 +437,7 @@ footer a{color:var(--muted)}
       <div class="s"><span>Производитель</span><b>@IFSUPP ups.mfr@@VAR ups.mfr@@ELSE@—@ENDIF@</b><small></small></div>
     </div>
   </div>
+  <div class="freshness" role="status" aria-live="polite" hidden></div>
 </section>
 
 <section id="batt" data-status="@VAR ups.status@" data-charge="@VAR battery.charge@" style="background:#0e2233;border:1px solid #1d3b52;border-radius:24px;padding:24px;margin-bottom:24px">
@@ -350,15 +468,36 @@ footer a{color:var(--muted)}
 <footer>Network UPS Tools @VERSION@<br>Обновление через <span id="t">10</span> с. <a href="">Обновить сейчас</a></footer>
 </main>
 <script>
+function nutClassify(rawStatus,driverState,charge){
+  var raw=String(rawStatus||'').trim(),upper=raw.toUpperCase();
+  var driver=String(driverState||'').trim().toLowerCase();
+  var flags=upper?upper.split(/\s+/):[],has=function(f){return flags.indexOf(f)>-1};
+  var value=Number(charge),hasCharge=isFinite(value);
+  function result(kind,label,color,note){return {kind:kind,label:label,color:color,note:note||'',stale:!!note}}
+  if(driver.indexOf('reconnect')!==-1||has('DATASTALE')||has('STALE'))
+    return result('stale','УСТАРЕВШИЕ ДАННЫЕ','#ffc247','NUT сообщает, что данные устарели. Последние значения показаны только для справки.');
+  if(driver==='stopped'||has('NOCOMM')||has('COMMBAD')||!flags.length||/NOT SUPPORTED|NOT AVAILABLE|DRIVER NOT CONNECTED|ERROR|UNKNOWN/.test(upper))
+    return result('nocomm','НЕТ СВЯЗИ','#86a6bd','Нет связи с драйвером ИБП. Проверьте службу NUT и подключение устройства.');
+  if(has('OFF'))return result('off','ВЫКЛЮЧЕН','#ff5d6c');
+  if(has('RB'))return result('replace','ЗАМЕНИТЕ БАТАРЕЮ','#ff5d6c');
+  if(has('FSD')||has('LB')||(hasCharge&&value<20))return result('low','НИЗКИЙ ЗАРЯД','#ff5d6c');
+  if(has('OVER'))return result('overload','ПЕРЕГРУЗКА','#ff5d6c');
+  if(has('OB')||has('DISCHRG'))return result('onbattery','ОТ БАТАРЕИ','#ffc247');
+  if(has('OL'))return result('online','ONLINE','#3df5b0');
+  return result('unknown','НЕТ ДАННЫХ','#86a6bd','NUT вернул неизвестное состояние: '+raw);
+}
 document.querySelectorAll('.ups').forEach(function(u){
-  var flags=u.querySelector('.badge').dataset.status.split(' ');
-  var has=function(f){return flags.indexOf(f)>-1};
+  var badge=u.querySelector('.badge');
   var charge=parseFloat(u.querySelector('.charge').textContent);
   var load=parseFloat(u.querySelector('.load').textContent);
-  var color='#3df5b0';
-  if(!has('OL')||has('OB')||has('RB')||has('OVER'))color='#ffc247';
-  if(has('LB')||has('FSD')||has('OFF')||charge<20||!flags[0])color='#ff5d6c';
-  u.style.setProperty('--c',color);
+  var state=nutClassify(badge.dataset.status,badge.dataset.driverState,charge);
+  u.style.setProperty('--c',state.color);
+  u.classList.toggle('is-stale',state.stale);
+  badge.dataset.kind=state.kind;
+  badge.querySelector('span').textContent=state.label;
+  badge.title='ups.status: '+(badge.dataset.status||'—')+'\ndriver.state: '+(badge.dataset.driverState||'—');
+  var note=u.querySelector('.freshness');
+  if(note){note.hidden=!state.note;note.textContent=state.note}
   u.querySelectorAll('.s').forEach(function(s){
     var v=s.querySelector('b').textContent.trim();
     if(v==='—'||v==='00:00:00'||v==='Not supported')s.style.display='none';
@@ -367,7 +506,8 @@ document.querySelectorAll('.ups').forEach(function(u){
   if(m.textContent.trim()==='Not supported')m.style.display='none';
   u.querySelector('.ring').style.setProperty('--p',charge||0);
   u.querySelector('.bar i').style.width=Math.min(load||0,100)+'%';
-  if(has('OB'))u.querySelector('.dot').animate([{opacity:1},{opacity:.2},{opacity:1}],{duration:1200,iterations:Infinity});
+  if(state.kind==='onbattery'&&!window.matchMedia('(prefers-reduced-motion: reduce)').matches)
+    u.querySelector('.dot').animate([{opacity:1},{opacity:.2},{opacity:1}],{duration:1200,iterations:Infinity});
 });
 function chart(box,title,unit,hist,i){
   var pts=hist.filter(function(r){return r[i]!==null});
@@ -696,6 +836,10 @@ done
 systemctl try-restart nut-monitor || echo "Проверьте nut-monitor"
 
 enable_ssl
-echo "Готово. Копии старых файлов: $BK"
+printf '%s\n' "$VERSION" > "$VERSION_FILE"
+chmod 644 "$VERSION_FILE"
+trap - ERR
+echo "Готово: NUT Web Dashboard $VERSION. Копии старых файлов: $BK"
+echo "Проверка: sudo bash install-nut.sh check"
 echo "Страница: https://IP_СЕРВЕРА:$PORT"
 echo "Вручную: nut.conf, ups.conf, hosts.conf, upsd.users, MONITOR в upsmon.conf, telegram.conf"
