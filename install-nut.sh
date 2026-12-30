@@ -3,6 +3,32 @@
 set -euo pipefail
 [ "$EUID" -eq 0 ] || { echo "Запустите через sudo"; exit 1; }
 
+# ---- HTTPS ----
+enable_ssl() {
+  local N=/etc/nginx/sites-available/nut D=/etc/nginx/nut-ssl SAN ip
+  [ -f "$N" ] || { echo "Нет $N, сначала выполните установку"; return 1; }
+  command -v openssl >/dev/null || apt-get install -y openssl
+  if [ ! -f "$D/nut.crt" ]; then
+    install -d -m 700 "$D"
+    SAN="DNS:$(hostname)"
+    for ip in $(hostname -I); do SAN="$SAN,IP:$ip"; done
+    openssl req -x509 -newkey rsa:2048 -nodes -days 825 -subj "/CN=$(hostname)" \
+      -addext "subjectAltName=$SAN" -addext "extendedKeyUsage=serverAuth" \
+      -keyout "$D/nut.key" -out "$D/nut.crt"
+    chmod 600 "$D/nut.key"
+  fi
+  if ! grep -q "ssl_certificate " "$N"; then
+    cp "$N" /root/nginx-nut-before-ssl
+    sed -i -E "s#^([[:space:]]*)listen ([0-9]+);#\1listen \2 ssl;\n\1ssl_certificate $D/nut.crt;\n\1ssl_certificate_key $D/nut.key;\n\1ssl_protocols TLSv1.2 TLSv1.3;\n\1error_page 497 =301 https://\$http_host\$request_uri;#" "$N"
+    if ! nginx -t; then cp /root/nginx-nut-before-ssl "$N"; echo "Ошибка, конфиг возвращён"; return 1; fi
+  fi
+  sed -i 's/SameSite=Strict"/SameSite=Strict; Secure"/' /usr/local/bin/nut-login.py
+  systemctl restart nut-login
+  systemctl reload nginx
+  echo "HTTPS включён"
+}
+if [ "${1:-}" = ssl ]; then enable_ssl; exit 0; fi
+
 # ---- объединение серверов ----
 setkv() { grep -qxF "$2" "$1" || { [ -z "$(tail -c1 "$1")" ] || echo >> "$1"; echo "$2" >> "$1"; }; }
 
@@ -46,7 +72,7 @@ if [ "${1:-}" = add ]; then
   echo "Добавлен $UPS"
   exit 0
 fi
-[ -z "${1:-}" ] || { echo "Режимы: без аргументов, node, add"; exit 1; }
+[ -z "${1:-}" ] || { echo "Режимы: без аргументов, ssl, node, add"; exit 1; }
 
 PORT="${PORT:-8080}"
 
@@ -637,6 +663,7 @@ for e in ONBATT ONLINE LOWBATT COMMBAD COMMOK NOCOMM REPLBATT; do
 done
 systemctl try-restart nut-monitor || echo "Проверьте nut-monitor"
 
+enable_ssl
 echo "Готово. Копии старых файлов: $BK"
-echo "Страница: http://IP_СЕРВЕРА:$PORT"
+echo "Страница: https://IP_СЕРВЕРА:$PORT"
 echo "Вручную: nut.conf, ups.conf, hosts.conf, upsd.users, MONITOR в upsmon.conf, telegram.conf"
