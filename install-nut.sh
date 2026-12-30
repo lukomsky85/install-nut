@@ -141,6 +141,7 @@ footer a{color:var(--muted)}
 <header>
   <h1>Мониторинг ИБП</h1>
   <div class="date">@DATE %d.%m.%Y %H:%M:%S@</div>
+  <a href="/nut-logout" style="color:#eaf6ff;border:1px solid #1d3b52;border-radius:99px;padding:6px 18px;text-decoration:none">Выйти</a>
 </header>
 
 @FOREACHUPS@
@@ -165,6 +166,11 @@ footer a{color:var(--muted)}
 </section>
 @ENDFOR@
 
+<details style="background:#0e2233;border:1px solid #1d3b52;border-radius:16px;padding:16px 20px;margin-bottom:24px">
+<summary style="cursor:pointer">О проекте</summary>
+<p style="margin-top:12px;color:#86a6bd">Веб-мониторинг ИБП на базе Network UPS Tools: состояние нескольких ИБП, графики, уведомления в Telegram и история отключений питания.</p>
+<p style="margin-top:8px"><a href="https://github.com/lukomsky85/install-nut" target="_blank" rel="noopener" style="color:#3df5b0">Репозиторий на GitHub</a></p>
+</details>
 <footer>Network UPS Tools @VERSION@<br>Обновление через <span id="t">10</span> с. <a href="upsstats.cgi">Обновить сейчас</a></footer>
 </main>
 <script>
@@ -289,6 +295,7 @@ footer a{color:var(--muted)}
 <header>
   <h1>Мониторинг ИБП</h1>
   <div class="date">@DATE %d.%m.%Y %H:%M:%S@</div>
+  <a href="/nut-logout" style="color:#eaf6ff;border:1px solid #1d3b52;border-radius:99px;padding:6px 18px;text-decoration:none">Выйти</a>
 </header>
 
 <section class="ups">
@@ -315,6 +322,11 @@ footer a{color:var(--muted)}
   </div>
 </section>
 
+<details style="background:#0e2233;border:1px solid #1d3b52;border-radius:16px;padding:16px 20px;margin-bottom:24px">
+<summary style="cursor:pointer">О проекте</summary>
+<p style="margin-top:12px;color:#86a6bd">Веб-мониторинг ИБП на базе Network UPS Tools: состояние нескольких ИБП, графики, уведомления в Telegram и история отключений питания.</p>
+<p style="margin-top:8px"><a href="https://github.com/lukomsky85/install-nut" target="_blank" rel="noopener" style="color:#3df5b0">Репозиторий на GitHub</a></p>
+</details>
 <footer>Network UPS Tools @VERSION@<br>Обновление через <span id="t">10</span> с. <a href="">Обновить сейчас</a></footer>
 </main>
 <script>
