@@ -97,7 +97,7 @@ cat > /etc/nut/upsstats.html <<'HTML_MAIN'
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Мониторинг ИБП</title>
+<title>Мониторинг ИБП</title><link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%230e2233'/><path d='M18 3 7 18h8l-2 11 12-16h-8z' fill='%233df5b0'/></svg>">
 <style>
 :root{--bg:#07131f;--panel:#0e2233;--line:#1d3b52;--text:#eaf6ff;--muted:#86a6bd;--c:#3df5b0}
 *{box-sizing:border-box;margin:0;padding:0}
@@ -244,7 +244,7 @@ cat > /etc/nut/upsstats-single.html <<'HTML_ONE'
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Мониторинг ИБП</title>
+<title>Мониторинг ИБП</title><link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%230e2233'/><path d='M18 3 7 18h8l-2 11 12-16h-8z' fill='%233df5b0'/></svg>">
 <style>
 :root{--bg:#07131f;--panel:#0e2233;--line:#1d3b52;--text:#eaf6ff;--muted:#86a6bd;--c:#3df5b0}
 *{box-sizing:border-box;margin:0;padding:0}
@@ -484,7 +484,7 @@ def sign(exp):
     return hmac.new(bytes.fromhex(C["key"]), str(exp).encode(), "sha256").hexdigest()
 
 PAGE = """<!DOCTYPE html><html lang="ru"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>Вход</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Вход</title><link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%230e2233'/><path d='M18 3 7 18h8l-2 11 12-16h-8z' fill='%233df5b0'/></svg>">
 <style>
 body{margin:0;min-height:100vh;display:grid;place-items:center;font:16px system-ui,sans-serif;color:#eaf6ff;background:radial-gradient(circle at 50% 0,#17405c,#07131f 65%)}
 form{width:min(340px,88vw);padding:32px;background:#0e2233;border:1px solid #1d3b52;border-top:3px solid #3df5b0;border-radius:24px;box-shadow:0 24px 60px #0007}
