@@ -2,6 +2,52 @@
 # Полная установка веб-мониторинга NUT (nginx). Запуск: sudo bash install-nut.sh
 set -euo pipefail
 [ "$EUID" -eq 0 ] || { echo "Запустите через sudo"; exit 1; }
+
+# ---- объединение серверов ----
+setkv() { grep -qxF "$2" "$1" || { [ -z "$(tail -c1 "$1")" ] || echo >> "$1"; echo "$2" >> "$1"; }; }
+
+if [ "${1:-}" = node ]; then
+  # на удалённом сервере: sudo bash install-nut.sh node IP_ГЛАВНОГО
+  MAIN="${2:?Укажите IP главного сервера}"
+  apt-get update; apt-get install -y nut
+  MYIP="$(ip -4 route get "$MAIN" | sed -n 's/.* src \([0-9.]*\).*/\1/p')"
+  [ -n "$MYIP" ] || { echo "Не удалось определить свой IP"; exit 1; }
+  cp -a /etc/nut "/root/nut-backup-$(date +%Y%m%d-%H%M%S)"
+  sed -i '/^\s*MODE=/d' /etc/nut/nut.conf; setkv /etc/nut/nut.conf "MODE=netserver"
+  setkv /etc/nut/upsd.conf "LISTEN 127.0.0.1 3493"
+  setkv /etc/nut/upsd.conf "LISTEN $MYIP 3493"
+  if ! grep -qE '^\s*\[monuser\]' /etc/nut/upsd.users; then
+    read -rsp "Пароль для monuser (без пробелов и кавычек): " PW; echo
+    [[ "$PW" =~ ^[A-Za-z0-9._-]{8,}$ ]] || { echo "Нужно 8+ символов: A-Z a-z 0-9 . _ -"; exit 1; }
+    printf '\n[monuser]\n    password = %s\n    upsmon secondary\n' "$PW" >> /etc/nut/upsd.users
+  fi
+  if command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then
+    ufw allow from "$MAIN" to any port 3493 proto tcp
+  else
+    echo "ufw не активен: ограничьте порт 3493 своим файрволом"
+  fi
+  systemctl restart nut-server
+  echo "ИБП этого сервера:"; upsc -l || echo "Сначала настройте /etc/nut/ups.conf"
+  echo "На главном: sudo bash install-nut.sh add ИМЯ@$MYIP \"Название\""
+  exit 0
+fi
+
+if [ "${1:-}" = add ]; then
+  # на главном сервере: sudo bash install-nut.sh add ups1@192.168.16.20 "Название"
+  UPS="${2:?Укажите имя@IP}"; DESC="${3:-$UPS}"
+  [[ "$UPS" =~ ^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+$ ]] || { echo "Формат: имя@IP"; exit 1; }
+  upsc "$UPS" ups.status >/dev/null || { echo "Нет связи с $UPS"; exit 1; }
+  grep -qF "MONITOR $UPS " /etc/nut/hosts.conf || setkv /etc/nut/hosts.conf "MONITOR $UPS \"${DESC//\"/}\""
+  if ! grep -qF "MONITOR $UPS " /etc/nut/upsmon.conf; then
+    read -rsp "Пароль monuser на удалённом сервере: " PW; echo
+    setkv /etc/nut/upsmon.conf "MONITOR $UPS 0 monuser $PW secondary"
+  fi
+  systemctl restart nut-monitor
+  echo "Добавлен $UPS"
+  exit 0
+fi
+[ -z "${1:-}" ] || { echo "Режимы: без аргументов, node, add"; exit 1; }
+
 PORT="${PORT:-8080}"
 
 busy="$(ss -ltnpH "sport = :$PORT")"
