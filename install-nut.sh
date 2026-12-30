@@ -322,11 +322,31 @@ footer a{color:var(--muted)}
   </div>
 </section>
 
-<details style="background:#0e2233;border:1px solid #1d3b52;border-radius:16px;padding:16px 20px;margin-bottom:24px">
-<summary style="cursor:pointer">О проекте</summary>
-<p style="margin-top:12px;color:#86a6bd">Веб-мониторинг ИБП на базе Network UPS Tools: состояние нескольких ИБП, графики, уведомления в Telegram и история отключений питания.</p>
-<p style="margin-top:8px"><a href="https://github.com/lukomsky85/install-nut" target="_blank" rel="noopener" style="color:#3df5b0">Репозиторий на GitHub</a></p>
-</details>
+<section id="batt" data-status="@VAR ups.status@" data-charge="@VAR battery.charge@" style="background:#0e2233;border:1px solid #1d3b52;border-radius:24px;padding:24px;margin-bottom:24px">
+<h2 style="font-weight:400">Состояние батареи</h2>
+<div class="stats">
+<div class="s"><span>Сейчас</span><b id="bstate">—</b></div>
+<div class="s"><span>Заряд</span><b>@IFSUPP battery.charge@@VAR battery.charge@@ELSE@—@ENDIF@</b><small>%</small></div>
+<div class="s"><span>Напряжение</span><b>@IFSUPP battery.voltage@@VAR battery.voltage@@ELSE@—@ENDIF@</b><small>В</small></div>
+<div class="s"><span>Номинальное напряжение</span><b>@IFSUPP battery.voltage.nominal@@VAR battery.voltage.nominal@@ELSE@—@ENDIF@</b><small>В</small></div>
+<div class="s"><span>Порог низкого заряда</span><b>@IFSUPP battery.charge.low@@VAR battery.charge.low@@ELSE@—@ENDIF@</b><small>%</small></div>
+<div class="s"><span>Температура батареи</span><b>@IFSUPP battery.temperature@@VAR battery.temperature@@ELSE@—@ENDIF@</b><small>°C</small></div>
+<div class="s"><span>Тип</span><b>@IFSUPP battery.type@@VAR battery.type@@ELSE@—@ENDIF@</b><small></small></div>
+<div class="s"><span>Дата батареи</span><b>@IFSUPP battery.date@@VAR battery.date@@ELSE@—@ENDIF@</b><small></small></div>
+</div>
+</section>
+<script>
+(function(){
+  var b=document.getElementById('batt'),f=b.dataset.status.split(' ');
+  var has=function(x){return f.indexOf(x)>-1};
+  var t=has('RB')?'Требуется замена':has('LB')?'Низкий заряд':(has('OB')||has('DISCHRG'))?'Разряжается':
+    has('CHRG')?'Заряжается':!has('OL')?'Нет данных':parseFloat(b.dataset.charge)>=99?'Заряжена':'От сети';
+  var el=document.getElementById('bstate');el.textContent=t;
+  if(has('RB')||has('LB'))el.style.color='#ff5d6c';
+  b.querySelectorAll('.s').forEach(function(x){var v=x.querySelector('b').textContent.trim();
+    if(v==='—'||v==='Not supported')x.style.display='none';});
+})();
+</script>
 <footer>Network UPS Tools @VERSION@<br>Обновление через <span id="t">10</span> с. <a href="">Обновить сейчас</a></footer>
 </main>
 <script>
