@@ -3,7 +3,7 @@
 set -euo pipefail
 [ "$EUID" -eq 0 ] || { echo "Запустите через sudo"; exit 1; }
 
-VERSION="0.4.0"
+VERSION="0.5.0"
 VERSION_FILE=/etc/nut/web-dashboard-version
 
 usage() {
@@ -98,10 +98,29 @@ setkv() { grep -qxF "$2" "$1" || { [ -z "$(tail -c1 "$1")" ] || echo >> "$1"; ec
 if [ "${1:-}" = node ]; then
   # на удалённом сервере: sudo bash install-nut.sh node IP_ГЛАВНОГО
   MAIN="${2:?Укажите IP главного сервера}"
-  apt-get update; apt-get install -y nut
+  for cmd in apt-get ip systemctl upsc; do command -v "$cmd" >/dev/null || { echo "Не найдена команда: $cmd"; exit 1; }; done
+  [ -d /etc/nut ] || { echo "Сначала установите и настройте NUT: /etc/nut отсутствует"; exit 1; }
   MYIP="$(ip -4 route get "$MAIN" | sed -n 's/.* src \([0-9.]*\).*/\1/p')"
   [ -n "$MYIP" ] || { echo "Не удалось определить свой IP"; exit 1; }
-  cp -a /etc/nut "/root/nut-backup-$(date +%Y%m%d-%H%M%S)"
+  NODE_BK="/root/nut-node-backup-$(date +%Y%m%d-%H%M%S)-$$"
+  mkdir -p "$NODE_BK"
+  cp -a /etc/nut "$NODE_BK/"
+  printf 'version=%s\ncreated=%s\nmain=%s\nnode_ip=%s\n' \
+    "$VERSION" "$(date --iso-8601=seconds)" "$MAIN" "$MYIP" > "$NODE_BK/manifest.txt"
+  NODE_UFW_ADDED=0
+  node_rollback() {
+    rc=$?
+    echo "Обновление узла прервано (код $rc), восстанавливаю конфигурацию из $NODE_BK" >&2
+    cp -a "$NODE_BK/nut/." /etc/nut/
+    if [ "$NODE_UFW_ADDED" = 1 ]; then
+      ufw --force delete allow from "$MAIN" to any port 3493 proto tcp || true
+    fi
+    systemctl restart nut-server 2>/dev/null || true
+    exit "$rc"
+  }
+  trap node_rollback ERR
+  apt-get update
+  apt-get install -y nut
   sed -i '/^\s*MODE=/d' /etc/nut/nut.conf; setkv /etc/nut/nut.conf "MODE=netserver"
   setkv /etc/nut/upsd.conf "LISTEN 127.0.0.1 3493"
   setkv /etc/nut/upsd.conf "LISTEN $MYIP 3493"
@@ -111,11 +130,17 @@ if [ "${1:-}" = node ]; then
     printf '\n[monuser]\n    password = %s\n    upsmon secondary\n' "$PW" >> /etc/nut/upsd.users
   fi
   if command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then
-    ufw allow from "$MAIN" to any port 3493 proto tcp
+    if ! ufw status | grep -F "$MAIN" | grep -qF "3493"; then
+      ufw allow from "$MAIN" to any port 3493 proto tcp
+      NODE_UFW_ADDED=1
+    fi
   else
     echo "ufw не активен: ограничьте порт 3493 своим файрволом"
   fi
   systemctl restart nut-server
+  systemctl is-active --quiet nut-server
+  trap - ERR
+  echo "Узел обновлён безопасно. Резервная копия: $NODE_BK"
   echo "ИБП этого сервера:"; upsc -l || echo "Сначала настройте /etc/nut/ups.conf"
   echo "На главном: sudo bash install-nut.sh add ИМЯ@$MYIP \"Название\""
   exit 0
@@ -191,6 +216,7 @@ cat > /etc/nut/upsstats.html <<'HTML_MAIN'
 <style>
 :root{--bg:#07131f;--panel:#0e2233;--line:#1d3b52;--text:#eaf6ff;--muted:#86a6bd;--c:#3df5b0}
 *{box-sizing:border-box;margin:0;padding:0}
+[hidden]{display:none!important}
 body{font:16px/1.5 "Segoe UI",system-ui,Roboto,sans-serif;color:var(--text);min-height:100vh;padding:clamp(16px,4vw,48px);
  background:radial-gradient(circle at 50% -10%,#17405c,transparent 60%),var(--bg)}
 main{max-width:980px;margin:auto}
@@ -231,7 +257,30 @@ footer a{color:var(--muted)}
 .range-switch button:hover,.range-switch button:focus-visible{border-color:var(--c);color:var(--text);outline:none}
 .range-switch button[aria-pressed="true"]{border-color:var(--c);color:var(--c)}
 .chart-status{margin:10px 0;color:var(--muted);font-size:13px}
+.section-title{display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;align-items:center;margin:0 0 14px;color:var(--muted);font-size:13px}
+.section-title h2{margin:0;color:var(--text);font-size:20px;font-weight:500}
+.fleet-summary{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));padding:0;overflow:hidden}
+.summary-item{padding:18px 20px;border-right:1px solid var(--line)}
+.summary-item:last-child{border-right:0}
+.summary-item span{display:block;color:var(--muted);font-size:13px}
+.summary-item b{display:block;margin-top:4px;font-size:28px;font-weight:400;font-variant-numeric:tabular-nums}
+.node-row{display:grid;grid-template-columns:minmax(0,1fr) auto auto auto;gap:16px;align-items:center;padding:12px 0;border-bottom:1px solid var(--line)}
+.node-row:last-child{border-bottom:0}
+.node-host{font-weight:600;overflow-wrap:anywhere}
+.node-meta{color:var(--muted);font-size:13px;white-space:nowrap}
+.node-state{font-weight:600;white-space:nowrap}
+.node-state.online{color:#3df5b0}.node-state.degraded,.node-state.stale{color:#ffc247}.node-state.offline{color:#ff5d6c}
+.compact{padding:16px 20px;margin-bottom:12px}
+.compact-main{display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;align-items:center}
+.compact-metrics{display:flex;gap:36px;margin-top:12px}
+.compact-metrics>div{min-width:100px}
+.compact-metrics span{display:block;color:var(--muted);font-size:12px}
+.compact-metrics b{font-size:24px;font-weight:400;font-variant-numeric:tabular-nums}
+.compact-metrics small{margin-left:4px;color:var(--muted)}
+.compact-bar{margin-top:10px}
+.ups.is-stale .compact-metrics{opacity:.62}
 .panel{background:linear-gradient(160deg,#122b40,var(--panel) 55%);border:1px solid var(--line);border-radius:24px;padding:clamp(18px,3vw,32px);margin-bottom:24px}
+.journal-tabs{margin-bottom:16px}
 .telegram-log h2{font-size:20px;font-weight:500}
 .telegram-log label{display:flex;align-items:center;gap:8px}
 .telegram-log select{border:1px solid var(--line);border-radius:9px;padding:7px 10px;background:#0a1b2a;color:var(--text);font:inherit}
@@ -247,6 +296,14 @@ footer a{color:var(--muted)}
  body{padding:12px}
  main{width:100%}
  header{align-items:flex-start;margin-bottom:18px}
+ .fleet-summary{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .summary-item{padding:14px}
+ .summary-item:nth-child(2){border-right:0}
+ .summary-item:nth-child(-n+2){border-bottom:1px solid var(--line)}
+ .summary-item b{font-size:24px}
+ .node-row{grid-template-columns:minmax(0,1fr) auto;gap:6px 12px}
+ .compact-metrics{gap:20px}
+ .compact-metrics>div{min-width:0;flex:1}
  .ups,.panel{padding:16px;border-radius:18px}
  .top{align-items:flex-start}
  .name a{font-size:18px}
@@ -285,34 +342,34 @@ footer a{color:var(--muted)}
   <a href="/nut-logout" style="color:#eaf6ff;border:1px solid #1d3b52;border-radius:99px;padding:6px 18px;text-decoration:none">Выйти</a>
 </header>
 
+<section class="panel fleet-summary" aria-label="Сводка">
+  <div class="summary-item"><span>Онлайн</span><b id="summary-online">—</b></div>
+  <div class="summary-item"><span>От батареи</span><b id="summary-battery">—</b></div>
+  <div class="summary-item"><span>Требуют внимания</span><b id="summary-attention">—</b></div>
+  <div class="summary-item"><span>Узлы онлайн</span><b id="summary-nodes">—</b></div>
+</section>
+<section class="panel nodes-panel">
+  <div class="section-title"><h2>Узлы</h2><span>Состояние и время ответа</span></div>
+  <div id="node-list" class="node-list"><div class="chart-status" role="status">Загрузка…</div></div>
+</section>
+<div class="section-title"><h2>ИБП</h2><span>Нажмите на устройство для подробностей</span></div>
 @FOREACHUPS@
-<section class="ups" data-ups="@HOST@">
-  <div class="top">
+<section class="ups compact" data-ups="@HOST@">
+  <div class="compact-main">
     <div>
       <div class="name">@HOSTLINK@</div>
       <div class="model">@VAR ups.model@</div>
     </div>
     <div class="badge" data-status="@VAR ups.status@" data-driver-state="@VAR driver.state@"><i class="dot"></i><span>@STATUS@</span></div>
   </div>
-  <div class="body">
-    <div class="ring"><div>Заряд батареи<b class="charge">@IFSUPP battery.charge@@VAR battery.charge@@ELSE@—@ENDIF@</b>процентов</div></div>
-    <div class="stats">
-      <div class="s"><span>Время от батареи</span><b>@IFSUPP battery.runtime@@RUNTIME@@ELSE@—@ENDIF@</b></div>
-      <div class="s"><span>Нагрузка</span><b class="load">@IFSUPP ups.load@@VAR ups.load@@ELSE@—@ENDIF@</b><small>%</small><div class="bar"><i></i></div></div>
-      <div class="s"><span>Входное напряжение</span><b>@IFSUPP input.voltage@@VAR input.voltage@@ELSE@—@ENDIF@</b><small>В</small></div>
-      <div class="s"><span>Выходное напряжение</span><b>@IFSUPP output.voltage@@VAR output.voltage@@ELSE@—@ENDIF@</b><small>В</small></div>
-      <div class="s"><span>Температура</span><b>@IFSUPP ups.temperature@@UPSTEMP@@ELSE@—@ENDIF@</b><small>°C</small></div>
-    </div>
+  <div class="compact-metrics">
+    <div><span>Заряд</span><b class="charge">@IFSUPP battery.charge@@VAR battery.charge@@ELSE@—@ENDIF@</b><small>%</small></div>
+    <div><span>Нагрузка</span><b class="load">@IFSUPP ups.load@@VAR ups.load@@ELSE@—@ENDIF@</b><small>%</small></div>
   </div>
+  <div class="bar compact-bar"><i></i></div>
   <div class="freshness" role="status" aria-live="polite" hidden></div>
 </section>
 @ENDFOR@
-
-<details style="background:#0e2233;border:1px solid #1d3b52;border-radius:16px;padding:16px 20px;margin-bottom:24px">
-<summary style="cursor:pointer">О проекте</summary>
-<p style="margin-top:12px;color:#86a6bd">Веб-мониторинг ИБП на базе Network UPS Tools: состояние нескольких ИБП, графики, уведомления в Telegram и история отключений питания.</p>
-<p style="margin-top:8px"><a href="https://github.com/lukomsky85/install-nut" target="_blank" rel="noopener" style="color:#3df5b0">Репозиторий на GitHub</a></p>
-</details>
 <footer>Network UPS Tools @VERSION@<br>Автообновление через <span id="t">10</span> с. <a href="upsstats.cgi" id="refresh-now">Обновить сейчас</a> <span id="live-status" aria-live="polite"></span></footer>
 </main>
 <script>
@@ -355,9 +412,9 @@ document.querySelectorAll('.ups[data-ups]').forEach(function(u){
     if(v==='—'||v==='00:00:00'||v==='Not supported')s.style.display='none';
   });
   var m=u.querySelector('.model');
-  if(m.textContent.trim()==='Not supported')m.style.display='none';
-  u.querySelector('.ring').style.setProperty('--p',charge||0);
-  u.querySelector('.bar i').style.width=Math.min(load||0,100)+'%';
+  if(m&&m.textContent.trim()==='Not supported')m.style.display='none';
+  var ring=u.querySelector('.ring');if(ring)ring.style.setProperty('--p',charge||0);
+  var bar=u.querySelector('.bar i');if(bar)bar.style.width=Math.min(load||0,100)+'%';
   if(state.kind==='onbattery'&&!window.matchMedia('(prefers-reduced-motion: reduce)').matches)
     u.querySelector('.dot').animate([{opacity:1},{opacity:.2},{opacity:1}],{duration:1200,iterations:Infinity});
 });
@@ -424,7 +481,7 @@ function setupHistory(u){
   load(initial);
   u.historyReload=function(){load(selected)};
 }
-document.querySelectorAll('.ups[data-ups]').forEach(setupHistory);
+document.querySelectorAll('.ups[data-ups]:not(.compact)').forEach(setupHistory);
 function metricText(value,digits){
   if(value===null||value===undefined||!isFinite(Number(value)))return '—';
   return String(Number(Number(value).toFixed(digits)));
@@ -445,6 +502,42 @@ function runtimeText(value){
   var s=String(seconds%60).padStart(2,'0');
   return h+':'+m+':'+s;
 }
+function updateFleetSummary(nodes,serverTime,staleAfter){
+  var online=0,battery=0,attention=0;
+  document.querySelectorAll('.ups[data-ups]').forEach(function(u){
+    var kind=u.querySelector('.badge').dataset.kind;
+    if(kind==='online')online++;
+    else if(kind==='onbattery')battery++;
+    else attention++;
+  });
+  var set=function(id,value){var el=document.getElementById(id);if(el)el.textContent=value};
+  set('summary-online',online);set('summary-battery',battery);set('summary-attention',attention);
+  if(nodes===null){set('summary-nodes','—');return}
+  var reference=Number(serverTime)||0,limit=Number(staleAfter)||90,healthy=0;
+  nodes.forEach(function(node){if(node.status==='online'&&reference-node.ts<=limit)healthy++});
+  set('summary-nodes',healthy+' / '+nodes.length);
+}
+function renderNodes(nodes,serverTime,staleAfter){
+  var list=document.getElementById('node-list');
+  if(list){
+    list.textContent='';
+    if(!nodes.length){var empty=document.createElement('div');empty.className='chart-status';empty.textContent='Узлы ещё не передали данные';list.appendChild(empty)}
+    var labels={online:'ОНЛАЙН',degraded:'ЧАСТИЧНО',offline:'НЕТ СВЯЗИ',stale:'УСТАРЕЛО'};
+    var reference=Number(serverTime)||0,limit=Number(staleAfter)||90;
+    nodes.forEach(function(node){
+      var status=reference-node.ts>limit?'stale':node.status;
+      var row=document.createElement('div');row.className='node-row';
+      if(node.error)row.title=node.error;
+      var host=document.createElement('div');host.className='node-host';host.textContent=node.host;
+      var state=document.createElement('div');state.className='node-state '+status;state.textContent=labels[status]||status;
+      var count=document.createElement('div');count.className='node-meta';count.textContent='ИБП: '+node.ups_ok+' / '+node.ups_total;
+      var latency=document.createElement('div');latency.className='node-meta';
+      latency.textContent=node.latency_ms===null?'Задержка: —':'Задержка: '+Number(node.latency_ms).toFixed(1)+' мс';
+      row.appendChild(host);row.appendChild(state);row.appendChild(count);row.appendChild(latency);list.appendChild(row);
+    });
+  }
+  updateFleetSummary(nodes,serverTime,staleAfter);
+}
 function applySample(sample,serverTime,staleAfter){
   var target=null;
   document.querySelectorAll('.ups[data-ups]').forEach(function(u){if(u.dataset.ups===sample.ups)target=u});
@@ -452,8 +545,8 @@ function applySample(sample,serverTime,staleAfter){
   var charge=parseFloat(sample.charge),load=parseFloat(sample.load);
   target.querySelector('.charge').textContent=metricText(sample.charge,1);
   target.querySelector('.load').textContent=metricText(sample.load,1);
-  target.querySelector('.ring').style.setProperty('--p',isFinite(charge)?charge:0);
-  target.querySelector('.bar i').style.width=Math.min(isFinite(load)?load:0,100)+'%';
+  var ring=target.querySelector('.ring');if(ring)ring.style.setProperty('--p',isFinite(charge)?charge:0);
+  var bar=target.querySelector('.bar i');if(bar)bar.style.width=Math.min(isFinite(load)?load:0,100)+'%';
   setStat(target,'Нагрузка',sample.load,1);
   setStat(target,'Входное напряжение',sample.input_voltage,1);
   setStat(target,'Выходное напряжение',sample.output_voltage,1);
@@ -479,6 +572,7 @@ function refreshCurrent(){
     if(!r.ok)throw new Error('HTTP '+r.status);return r.json();
   }).then(function(payload){
     (payload.samples||[]).forEach(function(sample){applySample(sample,payload.server_time,payload.stale_after)});
+    renderNodes(payload.nodes||[],payload.server_time,payload.stale_after);
     var date=document.querySelector('.date');if(date)date.textContent=new Date().toLocaleString('ru-RU');
     var live=document.getElementById('live-status');
     if(live)live.textContent='Обновлено '+new Date().toLocaleTimeString('ru-RU');
@@ -486,26 +580,33 @@ function refreshCurrent(){
     var live=document.getElementById('live-status');if(live)live.textContent='Ошибка автообновления';
   });
 }
-function setupTelegramLog(){
+function setupJournal(){
   var main=document.querySelector('main');if(!main)return null;
-  var section=document.createElement('section');section.className='panel telegram-log';
-  section.innerHTML='<div class="history-head"><h2>Журнал Telegram</h2><label>Статус <select id="delivery-filter"><option value="">Все</option><option value="sent">Доставлено</option><option value="failed">Ошибка</option><option value="pending">Отправляется</option><option value="skipped">Пропущено</option></select></label></div>'+
-    '<div class="chart-status" role="status">Загрузка…</div><div class="delivery-list"><table class="delivery-table"><thead><tr><th>Время</th><th>ИБП</th><th>Событие</th><th>Сообщение</th><th>Статус</th><th>Дубли</th><th>Результат</th></tr></thead><tbody></tbody></table></div>';
+  var currentUps=new URLSearchParams(location.search).get('host')||'';
+  var suffix=currentUps?'&ups='+encodeURIComponent(currentUps):'';
+  var section=document.createElement('section');section.className='panel telegram-log journal-panel';
+  section.innerHTML='<div class="history-head"><h2>Журнал</h2><label id="delivery-filter-wrap" hidden>Статус <select id="delivery-filter"><option value="">Все</option><option value="sent">Доставлено</option><option value="failed">Ошибка</option><option value="pending">Отправляется</option><option value="skipped">Пропущено</option></select></label></div>'+
+    '<div class="range-switch journal-tabs" role="group" aria-label="Тип журнала"><button type="button" data-tab="events" aria-pressed="true">События</button><button type="button" data-tab="telegram" aria-pressed="false">Telegram</button></div>'+
+    '<div id="events-view"><div class="chart-status" role="status">Загрузка…</div><div class="delivery-list"><table class="delivery-table events-table"><thead><tr><th>Время</th><th>Узел</th><th>ИБП</th><th>Событие</th></tr></thead><tbody class="events-body"></tbody></table></div></div>'+
+    '<div id="telegram-view" hidden><div class="chart-status" role="status">Загрузка…</div><div class="delivery-list"><table class="delivery-table"><thead><tr><th>Время</th><th>ИБП</th><th>Событие</th><th>Сообщение</th><th>Статус</th><th>Дубли</th><th>Результат</th></tr></thead><tbody class="delivery-body"></tbody></table></div></div>';
   main.insertBefore(section,document.querySelector('footer'));
-  var tbody=section.querySelector('tbody'),status=section.querySelector('.chart-status'),filter=section.querySelector('#delivery-filter'),latest=[];
+  var eventsBody=section.querySelector('.events-body'),deliveryBody=section.querySelector('.delivery-body');
+  var eventsStatus=section.querySelector('#events-view .chart-status'),deliveryStatus=section.querySelector('#telegram-view .chart-status');
+  var filter=section.querySelector('#delivery-filter'),filterWrap=section.querySelector('#delivery-filter-wrap'),latest=[];
   var labels={sent:'Доставлено',failed:'Ошибка',pending:'Отправляется',skipped:'Пропущено'};
   function cell(row,label,value,css){
     var td=row.insertCell();td.dataset.label=label;td.textContent=value;
     if(css)td.className=css;return td;
   }
-  function draw(){
+  function empty(body,columns){
+    var row=body.insertRow(),td=row.insertCell();td.colSpan=columns;td.textContent='Записей пока нет';
+  }
+  function drawDeliveries(){
     var list=latest.filter(function(item){return !filter.value||item.status===filter.value});
-    tbody.textContent='';
-    if(!list.length){
-      var row=tbody.insertRow(),td=row.insertCell();td.colSpan=7;td.textContent='Записей пока нет';return;
-    }
+    deliveryBody.textContent='';
+    if(!list.length){empty(deliveryBody,7);return}
     list.forEach(function(item){
-      var row=tbody.insertRow();row.className='delivery-'+item.status;
+      var row=deliveryBody.insertRow();row.className='delivery-'+item.status;
       cell(row,'Время',new Date(item.ts*1000).toLocaleString('ru-RU'));
       cell(row,'ИБП',item.ups||'Ручная проверка');cell(row,'Событие',item.event_type);
       cell(row,'Сообщение',item.title);cell(row,'Статус',labels[item.status]||item.status,'delivery-status '+item.status);
@@ -513,23 +614,46 @@ function setupTelegramLog(){
       cell(row,'Результат',item.error||(item.http_code?'HTTP '+item.http_code:'—'));
     });
   }
-  function load(){
-    return fetch('/nut-history?telegram=1&limit=50').then(function(r){
+  function loadEvents(){
+    return fetch('/nut-history?journal=1&limit=100'+suffix).then(function(r){
       if(!r.ok)throw new Error('HTTP '+r.status);return r.json();
-    }).then(function(payload){latest=payload.notifications||[];status.hidden=true;draw()})
-      .catch(function(){status.hidden=false;status.textContent='Не удалось загрузить журнал Telegram'});
+    }).then(function(payload){
+      var events=payload.events||[];eventsBody.textContent='';
+      if(!events.length)empty(eventsBody,4);
+      events.forEach(function(item){
+        var row=eventsBody.insertRow();cell(row,'Время',new Date(item.ts*1000).toLocaleString('ru-RU'));
+        cell(row,'Узел',item.node);cell(row,'ИБП',item.ups);cell(row,'Событие',item.type);
+      });
+      eventsStatus.hidden=true;
+    }).catch(function(){eventsStatus.hidden=false;eventsStatus.textContent='Не удалось загрузить журнал событий'});
   }
-  filter.addEventListener('change',draw);load();
+  function loadDeliveries(){
+    return fetch('/nut-history?telegram=1&limit=50'+suffix).then(function(r){
+      if(!r.ok)throw new Error('HTTP '+r.status);return r.json();
+    }).then(function(payload){latest=payload.notifications||[];deliveryStatus.hidden=true;drawDeliveries()})
+      .catch(function(){deliveryStatus.hidden=false;deliveryStatus.textContent='Не удалось загрузить журнал Telegram'});
+  }
+  function load(){return Promise.all([loadEvents(),loadDeliveries()])}
+  section.querySelectorAll('[data-tab]').forEach(function(button){
+    button.addEventListener('click',function(){
+      var telegram=button.dataset.tab==='telegram';
+      section.querySelector('#events-view').hidden=telegram;section.querySelector('#telegram-view').hidden=!telegram;
+      filterWrap.hidden=!telegram;
+      section.querySelectorAll('[data-tab]').forEach(function(b){b.setAttribute('aria-pressed',String(b===button))});
+    });
+  });
+  filter.addEventListener('change',drawDeliveries);load();
   return load;
 }
-var telegramReload=setupTelegramLog();
+var journalReload=setupJournal();
 function refreshAll(){
   refreshCurrent();
   document.querySelectorAll('.ups[data-ups]').forEach(function(u){if(u.historyReload)u.historyReload()});
-  if(telegramReload)telegramReload();
+  if(journalReload)journalReload();
 }
 var refreshLink=document.getElementById('refresh-now');
 if(refreshLink)refreshLink.addEventListener('click',function(event){event.preventDefault();refreshAll()});
+updateFleetSummary(null);
 refreshCurrent();
 var n=10;
 setInterval(function(){
@@ -540,7 +664,7 @@ setInterval(function(){
   if(document.hidden)return;
   document.querySelectorAll('.ups[data-ups]').forEach(function(u){if(u.historyReload)u.historyReload()});
 },60000);
-setInterval(function(){if(!document.hidden&&telegramReload)telegramReload()},30000);
+setInterval(function(){if(!document.hidden&&journalReload)journalReload()},30000);
 </script>
 </body>
 </html>
@@ -559,6 +683,7 @@ cat > /etc/nut/upsstats-single.html <<'HTML_ONE'
 <style>
 :root{--bg:#07131f;--panel:#0e2233;--line:#1d3b52;--text:#eaf6ff;--muted:#86a6bd;--c:#3df5b0}
 *{box-sizing:border-box;margin:0;padding:0}
+[hidden]{display:none!important}
 body{font:16px/1.5 "Segoe UI",system-ui,Roboto,sans-serif;color:var(--text);min-height:100vh;padding:clamp(16px,4vw,48px);
  background:radial-gradient(circle at 50% -10%,#17405c,transparent 60%),var(--bg)}
 main{max-width:980px;margin:auto}
@@ -599,7 +724,30 @@ footer a{color:var(--muted)}
 .range-switch button:hover,.range-switch button:focus-visible{border-color:var(--c);color:var(--text);outline:none}
 .range-switch button[aria-pressed="true"]{border-color:var(--c);color:var(--c)}
 .chart-status{margin:10px 0;color:var(--muted);font-size:13px}
+.section-title{display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;align-items:center;margin:0 0 14px;color:var(--muted);font-size:13px}
+.section-title h2{margin:0;color:var(--text);font-size:20px;font-weight:500}
+.fleet-summary{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));padding:0;overflow:hidden}
+.summary-item{padding:18px 20px;border-right:1px solid var(--line)}
+.summary-item:last-child{border-right:0}
+.summary-item span{display:block;color:var(--muted);font-size:13px}
+.summary-item b{display:block;margin-top:4px;font-size:28px;font-weight:400;font-variant-numeric:tabular-nums}
+.node-row{display:grid;grid-template-columns:minmax(0,1fr) auto auto auto;gap:16px;align-items:center;padding:12px 0;border-bottom:1px solid var(--line)}
+.node-row:last-child{border-bottom:0}
+.node-host{font-weight:600;overflow-wrap:anywhere}
+.node-meta{color:var(--muted);font-size:13px;white-space:nowrap}
+.node-state{font-weight:600;white-space:nowrap}
+.node-state.online{color:#3df5b0}.node-state.degraded,.node-state.stale{color:#ffc247}.node-state.offline{color:#ff5d6c}
+.compact{padding:16px 20px;margin-bottom:12px}
+.compact-main{display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;align-items:center}
+.compact-metrics{display:flex;gap:36px;margin-top:12px}
+.compact-metrics>div{min-width:100px}
+.compact-metrics span{display:block;color:var(--muted);font-size:12px}
+.compact-metrics b{font-size:24px;font-weight:400;font-variant-numeric:tabular-nums}
+.compact-metrics small{margin-left:4px;color:var(--muted)}
+.compact-bar{margin-top:10px}
+.ups.is-stale .compact-metrics{opacity:.62}
 .panel{background:linear-gradient(160deg,#122b40,var(--panel) 55%);border:1px solid var(--line);border-radius:24px;padding:clamp(18px,3vw,32px);margin-bottom:24px}
+.journal-tabs{margin-bottom:16px}
 .telegram-log h2{font-size:20px;font-weight:500}
 .telegram-log label{display:flex;align-items:center;gap:8px}
 .telegram-log select{border:1px solid var(--line);border-radius:9px;padding:7px 10px;background:#0a1b2a;color:var(--text);font:inherit}
@@ -615,6 +763,14 @@ footer a{color:var(--muted)}
  body{padding:12px}
  main{width:100%}
  header{align-items:flex-start;margin-bottom:18px}
+ .fleet-summary{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .summary-item{padding:14px}
+ .summary-item:nth-child(2){border-right:0}
+ .summary-item:nth-child(-n+2){border-bottom:1px solid var(--line)}
+ .summary-item b{font-size:24px}
+ .node-row{grid-template-columns:minmax(0,1fr) auto;gap:6px 12px}
+ .compact-metrics{gap:20px}
+ .compact-metrics>div{min-width:0;flex:1}
  .ups,.panel{padding:16px;border-radius:18px}
  .top{align-items:flex-start}
  .name a{font-size:18px}
@@ -746,9 +902,9 @@ document.querySelectorAll('.ups[data-ups]').forEach(function(u){
     if(v==='—'||v==='00:00:00'||v==='Not supported')s.style.display='none';
   });
   var m=u.querySelector('.model');
-  if(m.textContent.trim()==='Not supported')m.style.display='none';
-  u.querySelector('.ring').style.setProperty('--p',charge||0);
-  u.querySelector('.bar i').style.width=Math.min(load||0,100)+'%';
+  if(m&&m.textContent.trim()==='Not supported')m.style.display='none';
+  var ring=u.querySelector('.ring');if(ring)ring.style.setProperty('--p',charge||0);
+  var bar=u.querySelector('.bar i');if(bar)bar.style.width=Math.min(load||0,100)+'%';
   if(state.kind==='onbattery'&&!window.matchMedia('(prefers-reduced-motion: reduce)').matches)
     u.querySelector('.dot').animate([{opacity:1},{opacity:.2},{opacity:1}],{duration:1200,iterations:Infinity});
 });
@@ -815,7 +971,7 @@ function setupHistory(u){
   load(initial);
   u.historyReload=function(){load(selected)};
 }
-document.querySelectorAll('.ups[data-ups]').forEach(setupHistory);
+document.querySelectorAll('.ups[data-ups]:not(.compact)').forEach(setupHistory);
 function metricText(value,digits){
   if(value===null||value===undefined||!isFinite(Number(value)))return '—';
   return String(Number(Number(value).toFixed(digits)));
@@ -836,6 +992,42 @@ function runtimeText(value){
   var s=String(seconds%60).padStart(2,'0');
   return h+':'+m+':'+s;
 }
+function updateFleetSummary(nodes,serverTime,staleAfter){
+  var online=0,battery=0,attention=0;
+  document.querySelectorAll('.ups[data-ups]').forEach(function(u){
+    var kind=u.querySelector('.badge').dataset.kind;
+    if(kind==='online')online++;
+    else if(kind==='onbattery')battery++;
+    else attention++;
+  });
+  var set=function(id,value){var el=document.getElementById(id);if(el)el.textContent=value};
+  set('summary-online',online);set('summary-battery',battery);set('summary-attention',attention);
+  if(nodes===null){set('summary-nodes','—');return}
+  var reference=Number(serverTime)||0,limit=Number(staleAfter)||90,healthy=0;
+  nodes.forEach(function(node){if(node.status==='online'&&reference-node.ts<=limit)healthy++});
+  set('summary-nodes',healthy+' / '+nodes.length);
+}
+function renderNodes(nodes,serverTime,staleAfter){
+  var list=document.getElementById('node-list');
+  if(list){
+    list.textContent='';
+    if(!nodes.length){var empty=document.createElement('div');empty.className='chart-status';empty.textContent='Узлы ещё не передали данные';list.appendChild(empty)}
+    var labels={online:'ОНЛАЙН',degraded:'ЧАСТИЧНО',offline:'НЕТ СВЯЗИ',stale:'УСТАРЕЛО'};
+    var reference=Number(serverTime)||0,limit=Number(staleAfter)||90;
+    nodes.forEach(function(node){
+      var status=reference-node.ts>limit?'stale':node.status;
+      var row=document.createElement('div');row.className='node-row';
+      if(node.error)row.title=node.error;
+      var host=document.createElement('div');host.className='node-host';host.textContent=node.host;
+      var state=document.createElement('div');state.className='node-state '+status;state.textContent=labels[status]||status;
+      var count=document.createElement('div');count.className='node-meta';count.textContent='ИБП: '+node.ups_ok+' / '+node.ups_total;
+      var latency=document.createElement('div');latency.className='node-meta';
+      latency.textContent=node.latency_ms===null?'Задержка: —':'Задержка: '+Number(node.latency_ms).toFixed(1)+' мс';
+      row.appendChild(host);row.appendChild(state);row.appendChild(count);row.appendChild(latency);list.appendChild(row);
+    });
+  }
+  updateFleetSummary(nodes,serverTime,staleAfter);
+}
 function applySample(sample,serverTime,staleAfter){
   var target=null;
   document.querySelectorAll('.ups[data-ups]').forEach(function(u){if(u.dataset.ups===sample.ups)target=u});
@@ -843,8 +1035,8 @@ function applySample(sample,serverTime,staleAfter){
   var charge=parseFloat(sample.charge),load=parseFloat(sample.load);
   target.querySelector('.charge').textContent=metricText(sample.charge,1);
   target.querySelector('.load').textContent=metricText(sample.load,1);
-  target.querySelector('.ring').style.setProperty('--p',isFinite(charge)?charge:0);
-  target.querySelector('.bar i').style.width=Math.min(isFinite(load)?load:0,100)+'%';
+  var ring=target.querySelector('.ring');if(ring)ring.style.setProperty('--p',isFinite(charge)?charge:0);
+  var bar=target.querySelector('.bar i');if(bar)bar.style.width=Math.min(isFinite(load)?load:0,100)+'%';
   setStat(target,'Нагрузка',sample.load,1);
   setStat(target,'Входное напряжение',sample.input_voltage,1);
   setStat(target,'Выходное напряжение',sample.output_voltage,1);
@@ -870,6 +1062,7 @@ function refreshCurrent(){
     if(!r.ok)throw new Error('HTTP '+r.status);return r.json();
   }).then(function(payload){
     (payload.samples||[]).forEach(function(sample){applySample(sample,payload.server_time,payload.stale_after)});
+    renderNodes(payload.nodes||[],payload.server_time,payload.stale_after);
     var date=document.querySelector('.date');if(date)date.textContent=new Date().toLocaleString('ru-RU');
     var live=document.getElementById('live-status');
     if(live)live.textContent='Обновлено '+new Date().toLocaleTimeString('ru-RU');
@@ -877,26 +1070,33 @@ function refreshCurrent(){
     var live=document.getElementById('live-status');if(live)live.textContent='Ошибка автообновления';
   });
 }
-function setupTelegramLog(){
+function setupJournal(){
   var main=document.querySelector('main');if(!main)return null;
-  var section=document.createElement('section');section.className='panel telegram-log';
-  section.innerHTML='<div class="history-head"><h2>Журнал Telegram</h2><label>Статус <select id="delivery-filter"><option value="">Все</option><option value="sent">Доставлено</option><option value="failed">Ошибка</option><option value="pending">Отправляется</option><option value="skipped">Пропущено</option></select></label></div>'+
-    '<div class="chart-status" role="status">Загрузка…</div><div class="delivery-list"><table class="delivery-table"><thead><tr><th>Время</th><th>ИБП</th><th>Событие</th><th>Сообщение</th><th>Статус</th><th>Дубли</th><th>Результат</th></tr></thead><tbody></tbody></table></div>';
+  var currentUps=new URLSearchParams(location.search).get('host')||'';
+  var suffix=currentUps?'&ups='+encodeURIComponent(currentUps):'';
+  var section=document.createElement('section');section.className='panel telegram-log journal-panel';
+  section.innerHTML='<div class="history-head"><h2>Журнал</h2><label id="delivery-filter-wrap" hidden>Статус <select id="delivery-filter"><option value="">Все</option><option value="sent">Доставлено</option><option value="failed">Ошибка</option><option value="pending">Отправляется</option><option value="skipped">Пропущено</option></select></label></div>'+
+    '<div class="range-switch journal-tabs" role="group" aria-label="Тип журнала"><button type="button" data-tab="events" aria-pressed="true">События</button><button type="button" data-tab="telegram" aria-pressed="false">Telegram</button></div>'+
+    '<div id="events-view"><div class="chart-status" role="status">Загрузка…</div><div class="delivery-list"><table class="delivery-table events-table"><thead><tr><th>Время</th><th>Узел</th><th>ИБП</th><th>Событие</th></tr></thead><tbody class="events-body"></tbody></table></div></div>'+
+    '<div id="telegram-view" hidden><div class="chart-status" role="status">Загрузка…</div><div class="delivery-list"><table class="delivery-table"><thead><tr><th>Время</th><th>ИБП</th><th>Событие</th><th>Сообщение</th><th>Статус</th><th>Дубли</th><th>Результат</th></tr></thead><tbody class="delivery-body"></tbody></table></div></div>';
   main.insertBefore(section,document.querySelector('footer'));
-  var tbody=section.querySelector('tbody'),status=section.querySelector('.chart-status'),filter=section.querySelector('#delivery-filter'),latest=[];
+  var eventsBody=section.querySelector('.events-body'),deliveryBody=section.querySelector('.delivery-body');
+  var eventsStatus=section.querySelector('#events-view .chart-status'),deliveryStatus=section.querySelector('#telegram-view .chart-status');
+  var filter=section.querySelector('#delivery-filter'),filterWrap=section.querySelector('#delivery-filter-wrap'),latest=[];
   var labels={sent:'Доставлено',failed:'Ошибка',pending:'Отправляется',skipped:'Пропущено'};
   function cell(row,label,value,css){
     var td=row.insertCell();td.dataset.label=label;td.textContent=value;
     if(css)td.className=css;return td;
   }
-  function draw(){
+  function empty(body,columns){
+    var row=body.insertRow(),td=row.insertCell();td.colSpan=columns;td.textContent='Записей пока нет';
+  }
+  function drawDeliveries(){
     var list=latest.filter(function(item){return !filter.value||item.status===filter.value});
-    tbody.textContent='';
-    if(!list.length){
-      var row=tbody.insertRow(),td=row.insertCell();td.colSpan=7;td.textContent='Записей пока нет';return;
-    }
+    deliveryBody.textContent='';
+    if(!list.length){empty(deliveryBody,7);return}
     list.forEach(function(item){
-      var row=tbody.insertRow();row.className='delivery-'+item.status;
+      var row=deliveryBody.insertRow();row.className='delivery-'+item.status;
       cell(row,'Время',new Date(item.ts*1000).toLocaleString('ru-RU'));
       cell(row,'ИБП',item.ups||'Ручная проверка');cell(row,'Событие',item.event_type);
       cell(row,'Сообщение',item.title);cell(row,'Статус',labels[item.status]||item.status,'delivery-status '+item.status);
@@ -904,23 +1104,46 @@ function setupTelegramLog(){
       cell(row,'Результат',item.error||(item.http_code?'HTTP '+item.http_code:'—'));
     });
   }
-  function load(){
-    return fetch('/nut-history?telegram=1&limit=50').then(function(r){
+  function loadEvents(){
+    return fetch('/nut-history?journal=1&limit=100'+suffix).then(function(r){
       if(!r.ok)throw new Error('HTTP '+r.status);return r.json();
-    }).then(function(payload){latest=payload.notifications||[];status.hidden=true;draw()})
-      .catch(function(){status.hidden=false;status.textContent='Не удалось загрузить журнал Telegram'});
+    }).then(function(payload){
+      var events=payload.events||[];eventsBody.textContent='';
+      if(!events.length)empty(eventsBody,4);
+      events.forEach(function(item){
+        var row=eventsBody.insertRow();cell(row,'Время',new Date(item.ts*1000).toLocaleString('ru-RU'));
+        cell(row,'Узел',item.node);cell(row,'ИБП',item.ups);cell(row,'Событие',item.type);
+      });
+      eventsStatus.hidden=true;
+    }).catch(function(){eventsStatus.hidden=false;eventsStatus.textContent='Не удалось загрузить журнал событий'});
   }
-  filter.addEventListener('change',draw);load();
+  function loadDeliveries(){
+    return fetch('/nut-history?telegram=1&limit=50'+suffix).then(function(r){
+      if(!r.ok)throw new Error('HTTP '+r.status);return r.json();
+    }).then(function(payload){latest=payload.notifications||[];deliveryStatus.hidden=true;drawDeliveries()})
+      .catch(function(){deliveryStatus.hidden=false;deliveryStatus.textContent='Не удалось загрузить журнал Telegram'});
+  }
+  function load(){return Promise.all([loadEvents(),loadDeliveries()])}
+  section.querySelectorAll('[data-tab]').forEach(function(button){
+    button.addEventListener('click',function(){
+      var telegram=button.dataset.tab==='telegram';
+      section.querySelector('#events-view').hidden=telegram;section.querySelector('#telegram-view').hidden=!telegram;
+      filterWrap.hidden=!telegram;
+      section.querySelectorAll('[data-tab]').forEach(function(b){b.setAttribute('aria-pressed',String(b===button))});
+    });
+  });
+  filter.addEventListener('change',drawDeliveries);load();
   return load;
 }
-var telegramReload=setupTelegramLog();
+var journalReload=setupJournal();
 function refreshAll(){
   refreshCurrent();
   document.querySelectorAll('.ups[data-ups]').forEach(function(u){if(u.historyReload)u.historyReload()});
-  if(telegramReload)telegramReload();
+  if(journalReload)journalReload();
 }
 var refreshLink=document.getElementById('refresh-now');
 if(refreshLink)refreshLink.addEventListener('click',function(event){event.preventDefault();refreshAll()});
+updateFleetSummary(null);
 refreshCurrent();
 var n=10;
 setInterval(function(){
@@ -931,29 +1154,7 @@ setInterval(function(){
   if(document.hidden)return;
   document.querySelectorAll('.ups[data-ups]').forEach(function(u){if(u.historyReload)u.historyReload()});
 },60000);
-setInterval(function(){if(!document.hidden&&telegramReload)telegramReload()},30000);
-</script>
-<script>
-(function(){
-  var ups=new URLSearchParams(location.search).get('host');
-  var box=document.createElement('section');
-  box.className='ups';
-  box.innerHTML='<h2 style="font-weight:400">Отключения 220 В</h2><table style="width:100%;text-align:left;margin-top:12px"><tr><th>Пропало</th><th>Вернулось</th><th>Длительность</th></tr></table>';
-  document.querySelector('main').insertBefore(box,document.querySelector('footer'));
-  var time=function(t){return new Date(t*1000).toLocaleString('ru-RU')};
-  fetch('/nut-history?ups='+encodeURIComponent(ups)).then(function(r){
-    if(!r.ok)throw 0;
-    return r.json();
-  }).then(function(list){
-    var table=box.querySelector('table');
-    list.forEach(function(e){
-      var row=table.insertRow();
-      var sec=e[1]===null?null:e[1]-e[0];
-      [time(e[0]),sec===null?'ещё нет':time(e[1]),sec===null?'—':Math.floor(sec/60)+' мин '+(sec%60)+' с'].forEach(function(v){row.insertCell().textContent=v});
-    });
-    if(!list.length)table.insertRow().insertCell().textContent='Записей пока нет';
-  }).catch(function(){box.querySelector('table').insertRow().insertCell().textContent='Не удалось загрузить историю'});
-})();
+setInterval(function(){if(!document.hidden&&journalReload)journalReload()},30000);
 </script>
 </body>
 </html>
@@ -1000,6 +1201,17 @@ def open_db(path=DB_PATH):
             driver_state TEXT,
             PRIMARY KEY (ups, ts)
         ) WITHOUT ROWID
+    """)
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS nodes (
+            host TEXT PRIMARY KEY,
+            ts INTEGER NOT NULL,
+            status TEXT NOT NULL,
+            latency_ms REAL,
+            ups_total INTEGER NOT NULL,
+            ups_ok INTEGER NOT NULL,
+            error TEXT
+        )
     """)
     columns = {row[1] for row in db.execute("PRAGMA table_info(samples)")}
     if "runtime" not in columns:
@@ -1072,19 +1284,55 @@ def communication_problem(values):
     return None
 
 
+def node_name(target):
+    return target.split("@", 1)[1] if "@" in target else "localhost"
+
+
+def store_nodes(db, nodes, stamp):
+    # В snapshot остаются только узлы из актуального hosts.conf.
+    db.execute("DELETE FROM nodes")
+    for host, data in nodes.items():
+        if data["ok"] == data["total"]:
+            status = "online"
+        elif data["ok"]:
+            status = "degraded"
+        else:
+            status = "offline"
+        latencies = data["latencies"]
+        latency = round(sum(latencies) / len(latencies), 1) if latencies else None
+        db.execute("""
+            INSERT INTO nodes (host, ts, status, latency_ms, ups_total, ups_ok, error)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(host) DO UPDATE SET
+                ts = excluded.ts, status = excluded.status,
+                latency_ms = excluded.latency_ms, ups_total = excluded.ups_total,
+                ups_ok = excluded.ups_ok, error = excluded.error
+        """, (host, stamp, status, latency, data["total"], data["ok"],
+              "; ".join(data["errors"])[:500] or None))
+
+
 def collect_all(db, targets, now=None):
     stamp = int(time.time() if now is None else now)
     saved = 0
+    nodes = {}
     for target in targets:
+        host = node_name(target)
+        node = nodes.setdefault(host, {"total": 0, "ok": 0, "latencies": [], "errors": []})
+        node["total"] += 1
+        started = time.monotonic()
         try:
             values = read_ups(target)
         except (OSError, RuntimeError) as exc:
+            node["latencies"].append(round((time.monotonic() - started) * 1000, 1))
+            node["errors"].append(f"{target}: {exc}")
             if target not in collect_all.failures:
                 print(f"{target}: сбор метрик недоступен: {exc}", file=sys.stderr, flush=True)
                 collect_all.failures.add(target)
             continue
         problem = communication_problem(values)
         if problem:
+            node["latencies"].append(round((time.monotonic() - started) * 1000, 1))
+            node["errors"].append(f"{target}: {problem}")
             if target not in collect_all.failures:
                 print(f"{target}: {problem}", file=sys.stderr, flush=True)
                 collect_all.failures.add(target)
@@ -1092,6 +1340,8 @@ def collect_all(db, targets, now=None):
         if target in collect_all.failures:
             print(f"{target}: сбор метрик восстановлен", file=sys.stderr, flush=True)
             collect_all.failures.discard(target)
+        node["latencies"].append(round((time.monotonic() - started) * 1000, 1))
+        node["ok"] += 1
         db.execute("""
             INSERT OR REPLACE INTO samples (
                 ts, ups, load, charge, runtime, input_voltage, output_voltage,
@@ -1105,6 +1355,7 @@ def collect_all(db, targets, now=None):
             values.get("driver.state"),
         ))
         saved += 1
+    store_nodes(db, nodes, stamp)
     db.commit()
     return saved
 
@@ -1374,7 +1625,7 @@ def main():
         if delivery_id is None:
             print(f"{ups}: повторное {event_type} подавлено", file=sys.stderr)
             return 0
-        if ups and event_type in ("ONBATT", "ONLINE"):
+        if ups and event_type:
             subprocess.run(
                 ["/usr/local/bin/nut-log.py", event_type, ups],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
@@ -1416,6 +1667,11 @@ import time
 
 os.umask(0o007)
 DB_PATH = os.environ.get("NUT_EVENTS_DB", "/var/lib/nut-history/events.db")
+CATEGORIES = {
+    "ONBATT": "power", "ONLINE": "power", "LOWBATT": "battery",
+    "COMMBAD": "communication", "NOCOMM": "communication",
+    "COMMOK": "communication", "REPLBATT": "replace_battery",
+}
 
 
 def open_db(path=DB_PATH):
@@ -1429,6 +1685,13 @@ def open_db(path=DB_PATH):
             ups TEXT PRIMARY KEY, last_type TEXT NOT NULL, last_ts INTEGER NOT NULL
         )
     """)
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS event_state_categories (
+            ups TEXT NOT NULL, category TEXT NOT NULL,
+            last_type TEXT NOT NULL, last_ts INTEGER NOT NULL,
+            PRIMARY KEY (ups, category)
+        ) WITHOUT ROWID
+    """)
     db.commit()
     return db
 
@@ -1437,12 +1700,25 @@ def log_event(event_type, ups, db_path=DB_PATH, now=None):
     stamp = int(time.time() if now is None else now)
     db = open_db(db_path)
     try:
+        category = CATEGORIES.get(event_type, event_type.lower())
         db.execute("BEGIN IMMEDIATE")
-        row = db.execute("SELECT last_type FROM event_state WHERE ups = ?", (ups,)).fetchone()
+        row = db.execute("""
+            SELECT last_type FROM event_state_categories WHERE ups = ? AND category = ?
+        """, (ups, category)).fetchone()
         if row is None:
-            previous = db.execute(
-                "SELECT type FROM events WHERE ups = ? ORDER BY rowid DESC LIMIT 1", (ups,)
-            ).fetchone()
+            # При обновлении 0.4 учитываем последнее событие всей категории,
+            # а не последнее одноимённое событие за всю историю.
+            category_types = [kind for kind, value in CATEGORIES.items() if value == category]
+            if category_types:
+                placeholders = ",".join("?" for _ in category_types)
+                previous = db.execute(f"""
+                    SELECT type FROM events WHERE ups = ? AND type IN ({placeholders})
+                    ORDER BY rowid DESC LIMIT 1
+                """, [ups, *category_types]).fetchone()
+            else:
+                previous = db.execute("""
+                    SELECT type FROM events WHERE ups = ? AND type = ? ORDER BY rowid DESC LIMIT 1
+                """, (ups, event_type)).fetchone()
             last_type = previous[0] if previous else None
         else:
             last_type = row[0]
@@ -1451,9 +1727,11 @@ def log_event(event_type, ups, db_path=DB_PATH, now=None):
             return False
         db.execute("INSERT INTO events VALUES (?, ?, ?)", (stamp, ups, event_type))
         db.execute("""
-            INSERT INTO event_state (ups, last_type, last_ts) VALUES (?, ?, ?)
-            ON CONFLICT(ups) DO UPDATE SET last_type = excluded.last_type, last_ts = excluded.last_ts
-        """, (ups, event_type, stamp))
+            INSERT INTO event_state_categories (ups, category, last_type, last_ts)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(ups, category) DO UPDATE SET
+                last_type = excluded.last_type, last_ts = excluded.last_ts
+        """, (ups, category, event_type, stamp))
         db.commit()
         return True
     except Exception:
@@ -1476,6 +1754,7 @@ from urllib.parse import parse_qs
 CONF = os.environ.get("NUT_AUTH", "/etc/nut/webauth.json")
 METRICS_DB = os.environ.get("NUT_METRICS_DB", "/var/lib/nut-history/metrics.db")
 NOTIFY_DB = os.environ.get("NUT_NOTIFY_DB", "/var/lib/nut-history/notifications.db")
+EVENTS_DB = os.environ.get("NUT_EVENTS_DB", "/var/lib/nut-history/events.db")
 TTL = 12 * 3600
 STALE_AFTER = max(90, int(os.environ.get("NUT_POLL_INTERVAL", "30")) * 3)
 RANGES = {
@@ -1523,7 +1802,7 @@ def metrics_payload(ups, range_name, db_path=METRICS_DB, now=None):
 
 def current_payload(db_path=METRICS_DB, now=None):
     payload = {"server_time": int(time.time() if now is None else now),
-               "stale_after": STALE_AFTER, "samples": []}
+               "stale_after": STALE_AFTER, "samples": [], "nodes": []}
     if not os.path.exists(db_path):
         return payload
     db = sqlite3.connect("file:" + db_path + "?mode=ro", uri=True)
@@ -1541,6 +1820,57 @@ def current_payload(db_path=METRICS_DB, now=None):
         keys = ("ups", "ts", "load", "charge", "runtime", "input_voltage",
                 "output_voltage", "temperature", "status", "driver_state")
         payload["samples"] = [dict(zip(keys, row)) for row in rows]
+        try:
+            node_rows = db.execute("""
+                SELECT host, ts, status, latency_ms, ups_total, ups_ok, error
+                FROM nodes ORDER BY host
+            """).fetchall()
+        except sqlite3.OperationalError as exc:
+            # Во время обновления 0.4 → 0.5 сборщик создаст таблицу первым опросом.
+            if "no such table" not in str(exc).lower():
+                raise
+            node_rows = []
+        node_keys = ("host", "ts", "status", "latency_ms", "ups_total", "ups_ok", "error")
+        payload["nodes"] = [dict(zip(node_keys, row)) for row in node_rows]
+    finally:
+        db.close()
+    return payload
+
+
+def journal_payload(ups="", node="", limit=100, db_path=EVENTS_DB):
+    for value in (ups, node):
+        if value and (len(value) > 255 or any(ord(char) < 32 for char in value)):
+            raise ValueError("Некорректный фильтр журнала")
+    try:
+        limit = int(limit)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Некорректный limit") from exc
+    if limit < 1 or limit > 200:
+        raise ValueError("limit должен быть от 1 до 200")
+    payload = {"events": []}
+    if not os.path.exists(db_path):
+        return payload
+    where, params = [], []
+    if ups:
+        where.append("ups = ?")
+        params.append(ups)
+    if node:
+        where.append("substr(ups, instr(ups, '@') + 1) = ?")
+        params.append(node)
+    params.append(limit)
+    db = sqlite3.connect("file:" + db_path + "?mode=ro", uri=True)
+    try:
+        db.execute("PRAGMA busy_timeout=5000")
+        sql = "SELECT ts, ups, type FROM events"
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        sql += " ORDER BY ts DESC, rowid DESC LIMIT ?"
+        rows = db.execute(sql, params).fetchall()
+        payload["events"] = [
+            {"ts": ts, "ups": target, "node": target.split("@", 1)[1] if "@" in target else "localhost",
+             "type": event_type}
+            for ts, target, event_type in rows
+        ]
     finally:
         db.close()
     return payload
@@ -1644,6 +1974,17 @@ class H(BaseHTTPRequestHandler):
                 return self.send(401)
             query = parse_qs(self.path.split("?", 1)[1])
             ups = query.get("ups", [""])[0]
+            if "journal" in query:
+                try:
+                    payload = journal_payload(ups, query.get("node", [""])[0], query.get("limit", [100])[0])
+                except ValueError as exc:
+                    return self.send(400, json.dumps({"error": str(exc)}, ensure_ascii=False),
+                                     content_type="application/json; charset=utf-8")
+                except (OSError, sqlite3.Error):
+                    return self.send(503, json.dumps({"error": "Журнал событий временно недоступен"}, ensure_ascii=False),
+                                     content_type="application/json; charset=utf-8")
+                return self.send(200, json.dumps(payload, ensure_ascii=False),
+                                 content_type="application/json; charset=utf-8")
             if "current" in query:
                 try:
                     payload = current_payload()
