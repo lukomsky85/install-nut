@@ -3,7 +3,7 @@
 set -euo pipefail
 [ "$EUID" -eq 0 ] || { echo "Запустите через sudo"; exit 1; }
 
-VERSION="0.2.0"
+VERSION="0.4.0"
 VERSION_FILE=/etc/nut/web-dashboard-version
 
 usage() {
@@ -27,7 +27,7 @@ check_dashboard() {
   else
     echo "Предупреждение: версия панели не записана"
   fi
-  for service in nginx nut-login fcgiwrap.socket; do
+  for service in nginx nut-login nut-metrics fcgiwrap.socket; do
     if systemctl is-active --quiet "$service"; then
       echo "OK: служба $service"
     else
@@ -39,7 +39,7 @@ check_dashboard() {
   if python3 - <<'PY'
 import ast
 from pathlib import Path
-for path in ("/usr/local/bin/nut-login.py", "/usr/local/bin/nut-log.py"):
+for path in ("/usr/local/bin/nut-login.py", "/usr/local/bin/nut-log.py", "/usr/local/bin/nut-metrics.py", "/usr/local/bin/nut-notify.py"):
     ast.parse(Path(path).read_text(), filename=path)
 PY
   then
@@ -137,7 +137,7 @@ if [ "${1:-}" = add ]; then
 fi
 [ -z "${1:-}" ] || { usage; exit 1; }
 
-for cmd in apt-get systemctl ss; do
+for cmd in apt-get systemctl ss runuser; do
   command -v "$cmd" >/dev/null || { echo "Не найдена команда: $cmd"; exit 1; }
 done
 
@@ -171,7 +171,7 @@ fi
 BK="/root/nut-backup-$(date +%Y%m%d-%H%M%S)-$$"
 mkdir -p "$BK"
 printf 'version=%s\ncreated=%s\n' "$VERSION" "$(date --iso-8601=seconds)" > "$BK/manifest.txt"
-for p in /etc/nut /etc/nginx /usr/local/bin/nut-*; do [ -e "$p" ] && cp -a "$p" "$BK/"; done
+for p in /etc/nut /etc/nginx /usr/local/bin/nut-* /var/lib/nut-history; do [ -e "$p" ] && cp -a "$p" "$BK/"; done
 trap 'rc=$?; echo "Установка прервана (код $rc). Резервная копия: $BK" >&2; exit "$rc"' ERR
 
 apt-get update
@@ -224,6 +224,55 @@ footer a{color:var(--muted)}
 .chart{color:var(--muted);font-size:13px}
 .chart svg{display:block;width:100%;height:80px;margin-top:4px;background:#0a1b2a;border-radius:8px}
 .chart path{fill:none;stroke:var(--c);stroke-width:2;stroke-linecap:round;vector-effect:non-scaling-stroke}
+.history{margin-top:24px}
+.history-head{display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;align-items:center;margin-bottom:12px;color:var(--muted);font-size:14px}
+.range-switch{display:flex;flex-wrap:wrap;gap:6px}
+.range-switch button{border:1px solid var(--line);border-radius:99px;padding:5px 12px;background:#0a1b2a;color:var(--muted);font:inherit;cursor:pointer}
+.range-switch button:hover,.range-switch button:focus-visible{border-color:var(--c);color:var(--text);outline:none}
+.range-switch button[aria-pressed="true"]{border-color:var(--c);color:var(--c)}
+.chart-status{margin:10px 0;color:var(--muted);font-size:13px}
+.panel{background:linear-gradient(160deg,#122b40,var(--panel) 55%);border:1px solid var(--line);border-radius:24px;padding:clamp(18px,3vw,32px);margin-bottom:24px}
+.telegram-log h2{font-size:20px;font-weight:500}
+.telegram-log label{display:flex;align-items:center;gap:8px}
+.telegram-log select{border:1px solid var(--line);border-radius:9px;padding:7px 10px;background:#0a1b2a;color:var(--text);font:inherit}
+.delivery-list{overflow-x:auto}
+.delivery-table{width:100%;border-collapse:collapse;text-align:left;font-size:13px}
+.delivery-table th,.delivery-table td{padding:10px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+.delivery-table th{color:var(--muted);font-weight:500}
+.delivery-table td:last-child{max-width:260px;overflow-wrap:anywhere}
+.delivery-status{font-weight:600}
+.delivery-status.sent{color:#3df5b0}.delivery-status.failed{color:#ff5d6c}.delivery-status.pending{color:#ffc247}.delivery-status.skipped{color:#86a6bd}
+#live-status{display:block;margin-top:6px}
+@media(max-width:600px){
+ body{padding:12px}
+ main{width:100%}
+ header{align-items:flex-start;margin-bottom:18px}
+ .ups,.panel{padding:16px;border-radius:18px}
+ .top{align-items:flex-start}
+ .name a{font-size:18px}
+ .badge{max-width:100%;padding:6px 10px;font-size:12px;gap:7px}
+ .body{gap:20px;margin-top:20px}
+ .ring{width:180px;height:180px}
+ .ring b{font-size:46px}
+ .stats{flex:1 0 100%;width:100%;min-width:0;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:14px}
+ .s{padding:11px 0;min-width:0}
+ .s b{font-size:22px;overflow-wrap:anywhere}
+ .s small{font-size:13px}
+ .history-head{align-items:flex-start}
+ .range-switch{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%}
+ .range-switch button{min-height:38px;padding:7px 10px}
+ .charts{grid-template-columns:1fr}
+ .telegram-log .history-head{display:block}
+ .telegram-log label{margin-top:12px;justify-content:space-between}
+ .delivery-list{overflow:visible}
+ .delivery-table,.delivery-table tbody,.delivery-table tr,.delivery-table td{display:block;width:100%}
+ .delivery-table{min-width:0}
+ .delivery-table thead{display:none}
+ .delivery-table tr{padding:10px 0;border-bottom:1px solid var(--line)}
+ .delivery-table td{padding:4px 0;border:0;max-width:none}
+ .delivery-table td[data-label]::before{content:attr(data-label);display:block;color:var(--muted);font-size:11px;margin-bottom:2px}
+ .freshness{font-size:14px}
+}
 .freshness{margin-top:18px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;color:var(--muted);background:#0a1b2a}
 .ups.is-stale .stats,.ups.is-stale .ring{opacity:.62}
 </style>
@@ -237,7 +286,7 @@ footer a{color:var(--muted)}
 </header>
 
 @FOREACHUPS@
-<section class="ups">
+<section class="ups" data-ups="@HOST@">
   <div class="top">
     <div>
       <div class="name">@HOSTLINK@</div>
@@ -264,7 +313,7 @@ footer a{color:var(--muted)}
 <p style="margin-top:12px;color:#86a6bd">Веб-мониторинг ИБП на базе Network UPS Tools: состояние нескольких ИБП, графики, уведомления в Telegram и история отключений питания.</p>
 <p style="margin-top:8px"><a href="https://github.com/lukomsky85/install-nut" target="_blank" rel="noopener" style="color:#3df5b0">Репозиторий на GitHub</a></p>
 </details>
-<footer>Network UPS Tools @VERSION@<br>Обновление через <span id="t">10</span> с. <a href="upsstats.cgi">Обновить сейчас</a></footer>
+<footer>Network UPS Tools @VERSION@<br>Автообновление через <span id="t">10</span> с. <a href="upsstats.cgi" id="refresh-now">Обновить сейчас</a> <span id="live-status" aria-live="polite"></span></footer>
 </main>
 <script>
 function nutClassify(rawStatus,driverState,charge){
@@ -285,11 +334,8 @@ function nutClassify(rawStatus,driverState,charge){
   if(has('OL'))return result('online','ONLINE','#3df5b0');
   return result('unknown','НЕТ ДАННЫХ','#86a6bd','NUT вернул неизвестное состояние: '+raw);
 }
-document.querySelectorAll('.ups').forEach(function(u){
+function renderUps(u,state){
   var badge=u.querySelector('.badge');
-  var charge=parseFloat(u.querySelector('.charge').textContent);
-  var load=parseFloat(u.querySelector('.load').textContent);
-  var state=nutClassify(badge.dataset.status,badge.dataset.driverState,charge);
   u.style.setProperty('--c',state.color);
   u.classList.toggle('is-stale',state.stale);
   badge.dataset.kind=state.kind;
@@ -297,6 +343,13 @@ document.querySelectorAll('.ups').forEach(function(u){
   badge.title='ups.status: '+(badge.dataset.status||'—')+'\ndriver.state: '+(badge.dataset.driverState||'—');
   var note=u.querySelector('.freshness');
   if(note){note.hidden=!state.note;note.textContent=state.note}
+}
+document.querySelectorAll('.ups[data-ups]').forEach(function(u){
+  var badge=u.querySelector('.badge');
+  var charge=parseFloat(u.querySelector('.charge').textContent);
+  var load=parseFloat(u.querySelector('.load').textContent);
+  var state=nutClassify(badge.dataset.status,badge.dataset.driverState,charge);
+  renderUps(u,state);
   u.querySelectorAll('.s').forEach(function(s){
     var v=s.querySelector('b').textContent.trim();
     if(v==='—'||v==='00:00:00'||v==='Not supported')s.style.display='none';
@@ -308,49 +361,186 @@ document.querySelectorAll('.ups').forEach(function(u){
   if(state.kind==='onbattery'&&!window.matchMedia('(prefers-reduced-motion: reduce)').matches)
     u.querySelector('.dot').animate([{opacity:1},{opacity:.2},{opacity:1}],{duration:1200,iterations:Infinity});
 });
-function chart(box,title,unit,hist,i){
-  var pts=hist.filter(function(r){return r[i]!==null});
-  if(!pts.length)return;
+function chart(box,title,unit,samples,i,start,end,bucket){
+  var pts=samples.filter(function(r){return typeof r[i]==='number'&&isFinite(r[i])});
+  if(!pts.length)return false;
   var vals=pts.map(function(r){return r[i]});
   var lo=Math.min.apply(null,vals),hi=Math.max.apply(null,vals),pad=(hi-lo)*0.1||1;
-  var now=hist[hist.length-1][0],start=now-7200000,prev=0,d='';
+  var span=Math.max(1,end-start),prev=null,d='';
   pts.forEach(function(r){
-    var x=(r[0]-start)/7200000*300,y=80-(r[i]-lo+pad)/(hi-lo+2*pad)*80;
-    d+=(r[0]-prev>60000?'M':'L')+x.toFixed(1)+' '+y.toFixed(1)+'h0.1';
+    var x=Math.max(0,Math.min(300,(r[0]-start)/span*300));
+    var y=80-(r[i]-lo+pad)/(hi-lo+2*pad)*80;
+    d+=(prev===null||r[0]-prev>bucket*2.5?'M':'L')+x.toFixed(1)+' '+y.toFixed(1)+'h0.1';
     prev=r[0];
   });
-  var el=document.createElement('div');
+  var el=document.createElement('div'),label=document.createElement('div');
   el.className='chart';
-  el.innerHTML=title+': от '+lo+' до '+hi+' '+unit+'<svg viewBox="0 0 300 80" preserveAspectRatio="none"><path d="'+d+'"/></svg>';
-  box.appendChild(el);
+  label.textContent=title+': от '+Number(lo.toFixed(2))+' до '+Number(hi.toFixed(2))+' '+unit;
+  var svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+  svg.setAttribute('viewBox','0 0 300 80');svg.setAttribute('preserveAspectRatio','none');
+  var path=document.createElementNS('http://www.w3.org/2000/svg','path');
+  path.setAttribute('d',d);svg.appendChild(path);
+  el.appendChild(label);el.appendChild(svg);box.appendChild(el);
+  return true;
 }
-document.querySelectorAll('.ups').forEach(function(u){
-  var num=function(label){
-    var found=null;
-    u.querySelectorAll('.s').forEach(function(s){
-      if(s.querySelector('span').textContent===label)found=parseFloat(s.querySelector('b').textContent);
+function setupHistory(u){
+  var ups=u.dataset.ups;
+  if(!ups)return;
+  var ranges={'2h':'2 часа','24h':'Сутки','7d':'Неделя','30d':'Месяц'};
+  var wrap=document.createElement('div');wrap.className='history';
+  wrap.innerHTML='<div class="history-head"><span>Серверная история</span><div class="range-switch" role="group" aria-label="Период графиков">'+
+    Object.keys(ranges).map(function(r){return '<button type="button" data-range="'+r+'" aria-pressed="false">'+ranges[r]+'</button>'}).join('')+
+    '</div></div><div class="chart-status" role="status">Загрузка…</div><div class="charts"></div>';
+  u.appendChild(wrap);
+  var box=wrap.querySelector('.charts'),status=wrap.querySelector('.chart-status'),serial=0,selected='2h';
+  var buttons=Array.prototype.slice.call(wrap.querySelectorAll('[data-range]'));
+  function load(range){
+    if(!range)range=selected;
+    if(!ranges[range])range='2h';
+    selected=range;
+    try{sessionStorage.setItem('nut-chart-range:'+ups,range)}catch(e){}
+    buttons.forEach(function(b){b.setAttribute('aria-pressed',String(b.dataset.range===range))});
+    var ticket=++serial;box.textContent='';status.hidden=false;status.textContent='Загрузка…';
+    fetch('/nut-history?ups='+encodeURIComponent(ups)+'&range='+encodeURIComponent(range)).then(function(r){
+      if(!r.ok)throw new Error('HTTP '+r.status);
+      return r.json();
+    }).then(function(payload){
+      if(ticket!==serial)return;
+      var samples=payload.samples||[],start=Number(payload.start),end=Number(payload.end),bucket=Number(payload.bucket);
+      if(!samples.length){status.textContent='Нет серверных данных за выбранный период';return}
+      var drawn=0;
+      [['Нагрузка','%'],['Заряд','%'],['Вход','В'],['Выход','В'],['Температура','°C']].forEach(function(m,k){
+        if(chart(box,m[0],m[1],samples,k+1,start,end,bucket))drawn++;
+      });
+      if(!drawn){status.textContent='В выбранном периоде нет числовых метрик';return}
+      status.hidden=true;
+    }).catch(function(){
+      if(ticket===serial)status.textContent='Не удалось загрузить серверную историю';
     });
-    return isNaN(found)?null:found;
-  };
-  var charge=parseFloat(u.querySelector('.charge').textContent);
-  var row=[Date.now(),num('Нагрузка'),isNaN(charge)?null:charge,num('Входное напряжение'),num('Выходное напряжение'),num('Температура')];
-  var key='ups-history:'+u.querySelector('.name').textContent.trim(),hist=[];
-  try{hist=JSON.parse(localStorage.getItem(key))||[]}catch(e){}
-  hist=hist.filter(function(r){return row[0]-r[0]<7200000});
-  hist.push(row);
-  try{localStorage.setItem(key,JSON.stringify(hist))}catch(e){}
-  var box=document.createElement('div');
-  box.className='charts';
-  u.appendChild(box);
-  [['Нагрузка','%'],['Заряд','%'],['Вход','В'],['Выход','В'],['Температура','°C']].forEach(function(m,k){
-    chart(box,m[0],m[1],hist,k+1);
+  }
+  buttons.forEach(function(b){b.addEventListener('click',function(){load(b.dataset.range)})});
+  var initial='2h';
+  try{initial=sessionStorage.getItem('nut-chart-range:'+ups)||initial}catch(e){}
+  load(initial);
+  u.historyReload=function(){load(selected)};
+}
+document.querySelectorAll('.ups[data-ups]').forEach(setupHistory);
+function metricText(value,digits){
+  if(value===null||value===undefined||!isFinite(Number(value)))return '—';
+  return String(Number(Number(value).toFixed(digits)));
+}
+function setStat(u,label,value,digits){
+  u.querySelectorAll('.s').forEach(function(s){
+    if(s.querySelector('span').textContent!==label)return;
+    var text=metricText(value,digits);s.querySelector('b').textContent=text;
+    s.style.display=text==='—'?'none':'';
   });
-});
+}
+function runtimeText(value){
+  var seconds=Number(value);
+  if(!isFinite(seconds)||seconds<0)return '—';
+  seconds=Math.floor(seconds);
+  var h=String(Math.floor(seconds/3600)).padStart(2,'0');
+  var m=String(Math.floor(seconds%3600/60)).padStart(2,'0');
+  var s=String(seconds%60).padStart(2,'0');
+  return h+':'+m+':'+s;
+}
+function applySample(sample,serverTime,staleAfter){
+  var target=null;
+  document.querySelectorAll('.ups[data-ups]').forEach(function(u){if(u.dataset.ups===sample.ups)target=u});
+  if(!target)return;
+  var charge=parseFloat(sample.charge),load=parseFloat(sample.load);
+  target.querySelector('.charge').textContent=metricText(sample.charge,1);
+  target.querySelector('.load').textContent=metricText(sample.load,1);
+  target.querySelector('.ring').style.setProperty('--p',isFinite(charge)?charge:0);
+  target.querySelector('.bar i').style.width=Math.min(isFinite(load)?load:0,100)+'%';
+  setStat(target,'Нагрузка',sample.load,1);
+  setStat(target,'Входное напряжение',sample.input_voltage,1);
+  setStat(target,'Выходное напряжение',sample.output_voltage,1);
+  setStat(target,'Температура',sample.temperature,1);
+  target.querySelectorAll('.s').forEach(function(s){
+    if(s.querySelector('span').textContent!=='Время от батареи')return;
+    var text=runtimeText(sample.runtime);s.querySelector('b').textContent=text;
+    s.style.display=text==='—'?'none':'';
+  });
+  var badge=target.querySelector('.badge');
+  badge.dataset.status=sample.status||'';badge.dataset.driverState=sample.driver_state||'';
+  var reference=Number(serverTime)||Date.now()/1000;
+  var age=Math.max(0,reference-Number(sample.ts)),limit=Number(staleAfter)||90;
+  var state=nutClassify(badge.dataset.status,badge.dataset.driverState,charge);
+  if(age>limit){
+    state=nutClassify('OL DATASTALE','reconnect.wait',charge);
+    state.note='Нет свежих серверных данных более '+limit+' секунд. Показаны последние сохранённые значения.';
+  }
+  renderUps(target,state);
+}
+function refreshCurrent(){
+  return fetch('/nut-history?current=1').then(function(r){
+    if(!r.ok)throw new Error('HTTP '+r.status);return r.json();
+  }).then(function(payload){
+    (payload.samples||[]).forEach(function(sample){applySample(sample,payload.server_time,payload.stale_after)});
+    var date=document.querySelector('.date');if(date)date.textContent=new Date().toLocaleString('ru-RU');
+    var live=document.getElementById('live-status');
+    if(live)live.textContent='Обновлено '+new Date().toLocaleTimeString('ru-RU');
+  }).catch(function(){
+    var live=document.getElementById('live-status');if(live)live.textContent='Ошибка автообновления';
+  });
+}
+function setupTelegramLog(){
+  var main=document.querySelector('main');if(!main)return null;
+  var section=document.createElement('section');section.className='panel telegram-log';
+  section.innerHTML='<div class="history-head"><h2>Журнал Telegram</h2><label>Статус <select id="delivery-filter"><option value="">Все</option><option value="sent">Доставлено</option><option value="failed">Ошибка</option><option value="pending">Отправляется</option><option value="skipped">Пропущено</option></select></label></div>'+
+    '<div class="chart-status" role="status">Загрузка…</div><div class="delivery-list"><table class="delivery-table"><thead><tr><th>Время</th><th>ИБП</th><th>Событие</th><th>Сообщение</th><th>Статус</th><th>Дубли</th><th>Результат</th></tr></thead><tbody></tbody></table></div>';
+  main.insertBefore(section,document.querySelector('footer'));
+  var tbody=section.querySelector('tbody'),status=section.querySelector('.chart-status'),filter=section.querySelector('#delivery-filter'),latest=[];
+  var labels={sent:'Доставлено',failed:'Ошибка',pending:'Отправляется',skipped:'Пропущено'};
+  function cell(row,label,value,css){
+    var td=row.insertCell();td.dataset.label=label;td.textContent=value;
+    if(css)td.className=css;return td;
+  }
+  function draw(){
+    var list=latest.filter(function(item){return !filter.value||item.status===filter.value});
+    tbody.textContent='';
+    if(!list.length){
+      var row=tbody.insertRow(),td=row.insertCell();td.colSpan=7;td.textContent='Записей пока нет';return;
+    }
+    list.forEach(function(item){
+      var row=tbody.insertRow();row.className='delivery-'+item.status;
+      cell(row,'Время',new Date(item.ts*1000).toLocaleString('ru-RU'));
+      cell(row,'ИБП',item.ups||'Ручная проверка');cell(row,'Событие',item.event_type);
+      cell(row,'Сообщение',item.title);cell(row,'Статус',labels[item.status]||item.status,'delivery-status '+item.status);
+      cell(row,'Дубли',item.duplicates?'подавлено: '+item.duplicates:'—');
+      cell(row,'Результат',item.error||(item.http_code?'HTTP '+item.http_code:'—'));
+    });
+  }
+  function load(){
+    return fetch('/nut-history?telegram=1&limit=50').then(function(r){
+      if(!r.ok)throw new Error('HTTP '+r.status);return r.json();
+    }).then(function(payload){latest=payload.notifications||[];status.hidden=true;draw()})
+      .catch(function(){status.hidden=false;status.textContent='Не удалось загрузить журнал Telegram'});
+  }
+  filter.addEventListener('change',draw);load();
+  return load;
+}
+var telegramReload=setupTelegramLog();
+function refreshAll(){
+  refreshCurrent();
+  document.querySelectorAll('.ups[data-ups]').forEach(function(u){if(u.historyReload)u.historyReload()});
+  if(telegramReload)telegramReload();
+}
+var refreshLink=document.getElementById('refresh-now');
+if(refreshLink)refreshLink.addEventListener('click',function(event){event.preventDefault();refreshAll()});
+refreshCurrent();
 var n=10;
 setInterval(function(){
-  if(--n<=0){location.reload();n=10}
+  if(--n<=0){if(!document.hidden)refreshCurrent();n=10}
   document.getElementById('t').textContent=n;
 },1000);
+setInterval(function(){
+  if(document.hidden)return;
+  document.querySelectorAll('.ups[data-ups]').forEach(function(u){if(u.historyReload)u.historyReload()});
+},60000);
+setInterval(function(){if(!document.hidden&&telegramReload)telegramReload()},30000);
 </script>
 </body>
 </html>
@@ -402,6 +592,55 @@ footer a{color:var(--muted)}
 .chart{color:var(--muted);font-size:13px}
 .chart svg{display:block;width:100%;height:80px;margin-top:4px;background:#0a1b2a;border-radius:8px}
 .chart path{fill:none;stroke:var(--c);stroke-width:2;stroke-linecap:round;vector-effect:non-scaling-stroke}
+.history{margin-top:24px}
+.history-head{display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;align-items:center;margin-bottom:12px;color:var(--muted);font-size:14px}
+.range-switch{display:flex;flex-wrap:wrap;gap:6px}
+.range-switch button{border:1px solid var(--line);border-radius:99px;padding:5px 12px;background:#0a1b2a;color:var(--muted);font:inherit;cursor:pointer}
+.range-switch button:hover,.range-switch button:focus-visible{border-color:var(--c);color:var(--text);outline:none}
+.range-switch button[aria-pressed="true"]{border-color:var(--c);color:var(--c)}
+.chart-status{margin:10px 0;color:var(--muted);font-size:13px}
+.panel{background:linear-gradient(160deg,#122b40,var(--panel) 55%);border:1px solid var(--line);border-radius:24px;padding:clamp(18px,3vw,32px);margin-bottom:24px}
+.telegram-log h2{font-size:20px;font-weight:500}
+.telegram-log label{display:flex;align-items:center;gap:8px}
+.telegram-log select{border:1px solid var(--line);border-radius:9px;padding:7px 10px;background:#0a1b2a;color:var(--text);font:inherit}
+.delivery-list{overflow-x:auto}
+.delivery-table{width:100%;border-collapse:collapse;text-align:left;font-size:13px}
+.delivery-table th,.delivery-table td{padding:10px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+.delivery-table th{color:var(--muted);font-weight:500}
+.delivery-table td:last-child{max-width:260px;overflow-wrap:anywhere}
+.delivery-status{font-weight:600}
+.delivery-status.sent{color:#3df5b0}.delivery-status.failed{color:#ff5d6c}.delivery-status.pending{color:#ffc247}.delivery-status.skipped{color:#86a6bd}
+#live-status{display:block;margin-top:6px}
+@media(max-width:600px){
+ body{padding:12px}
+ main{width:100%}
+ header{align-items:flex-start;margin-bottom:18px}
+ .ups,.panel{padding:16px;border-radius:18px}
+ .top{align-items:flex-start}
+ .name a{font-size:18px}
+ .badge{max-width:100%;padding:6px 10px;font-size:12px;gap:7px}
+ .body{gap:20px;margin-top:20px}
+ .ring{width:180px;height:180px}
+ .ring b{font-size:46px}
+ .stats{flex:1 0 100%;width:100%;min-width:0;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:14px}
+ .s{padding:11px 0;min-width:0}
+ .s b{font-size:22px;overflow-wrap:anywhere}
+ .s small{font-size:13px}
+ .history-head{align-items:flex-start}
+ .range-switch{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%}
+ .range-switch button{min-height:38px;padding:7px 10px}
+ .charts{grid-template-columns:1fr}
+ .telegram-log .history-head{display:block}
+ .telegram-log label{margin-top:12px;justify-content:space-between}
+ .delivery-list{overflow:visible}
+ .delivery-table,.delivery-table tbody,.delivery-table tr,.delivery-table td{display:block;width:100%}
+ .delivery-table{min-width:0}
+ .delivery-table thead{display:none}
+ .delivery-table tr{padding:10px 0;border-bottom:1px solid var(--line)}
+ .delivery-table td{padding:4px 0;border:0;max-width:none}
+ .delivery-table td[data-label]::before{content:attr(data-label);display:block;color:var(--muted);font-size:11px;margin-bottom:2px}
+ .freshness{font-size:14px}
+}
 .freshness{margin-top:18px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;color:var(--muted);background:#0a1b2a}
 .ups.is-stale .stats,.ups.is-stale .ring{opacity:.62}
 </style>
@@ -415,7 +654,7 @@ footer a{color:var(--muted)}
   <a href="/nut-logout" style="color:#eaf6ff;border:1px solid #1d3b52;border-radius:99px;padding:6px 18px;text-decoration:none">Выйти</a>
 </header>
 
-<section class="ups">
+<section class="ups" data-ups="@HOST@">
   <div class="top">
     <div>
       <div class="name">@HOSTDESC@</div>
@@ -465,7 +704,7 @@ footer a{color:var(--muted)}
     if(v==='—'||v==='Not supported')x.style.display='none';});
 })();
 </script>
-<footer>Network UPS Tools @VERSION@<br>Обновление через <span id="t">10</span> с. <a href="">Обновить сейчас</a></footer>
+<footer>Network UPS Tools @VERSION@<br>Автообновление через <span id="t">10</span> с. <a href="" id="refresh-now">Обновить сейчас</a> <span id="live-status" aria-live="polite"></span></footer>
 </main>
 <script>
 function nutClassify(rawStatus,driverState,charge){
@@ -486,11 +725,8 @@ function nutClassify(rawStatus,driverState,charge){
   if(has('OL'))return result('online','ONLINE','#3df5b0');
   return result('unknown','НЕТ ДАННЫХ','#86a6bd','NUT вернул неизвестное состояние: '+raw);
 }
-document.querySelectorAll('.ups').forEach(function(u){
+function renderUps(u,state){
   var badge=u.querySelector('.badge');
-  var charge=parseFloat(u.querySelector('.charge').textContent);
-  var load=parseFloat(u.querySelector('.load').textContent);
-  var state=nutClassify(badge.dataset.status,badge.dataset.driverState,charge);
   u.style.setProperty('--c',state.color);
   u.classList.toggle('is-stale',state.stale);
   badge.dataset.kind=state.kind;
@@ -498,6 +734,13 @@ document.querySelectorAll('.ups').forEach(function(u){
   badge.title='ups.status: '+(badge.dataset.status||'—')+'\ndriver.state: '+(badge.dataset.driverState||'—');
   var note=u.querySelector('.freshness');
   if(note){note.hidden=!state.note;note.textContent=state.note}
+}
+document.querySelectorAll('.ups[data-ups]').forEach(function(u){
+  var badge=u.querySelector('.badge');
+  var charge=parseFloat(u.querySelector('.charge').textContent);
+  var load=parseFloat(u.querySelector('.load').textContent);
+  var state=nutClassify(badge.dataset.status,badge.dataset.driverState,charge);
+  renderUps(u,state);
   u.querySelectorAll('.s').forEach(function(s){
     var v=s.querySelector('b').textContent.trim();
     if(v==='—'||v==='00:00:00'||v==='Not supported')s.style.display='none';
@@ -509,49 +752,186 @@ document.querySelectorAll('.ups').forEach(function(u){
   if(state.kind==='onbattery'&&!window.matchMedia('(prefers-reduced-motion: reduce)').matches)
     u.querySelector('.dot').animate([{opacity:1},{opacity:.2},{opacity:1}],{duration:1200,iterations:Infinity});
 });
-function chart(box,title,unit,hist,i){
-  var pts=hist.filter(function(r){return r[i]!==null});
-  if(!pts.length)return;
+function chart(box,title,unit,samples,i,start,end,bucket){
+  var pts=samples.filter(function(r){return typeof r[i]==='number'&&isFinite(r[i])});
+  if(!pts.length)return false;
   var vals=pts.map(function(r){return r[i]});
   var lo=Math.min.apply(null,vals),hi=Math.max.apply(null,vals),pad=(hi-lo)*0.1||1;
-  var now=hist[hist.length-1][0],start=now-7200000,prev=0,d='';
+  var span=Math.max(1,end-start),prev=null,d='';
   pts.forEach(function(r){
-    var x=(r[0]-start)/7200000*300,y=80-(r[i]-lo+pad)/(hi-lo+2*pad)*80;
-    d+=(r[0]-prev>60000?'M':'L')+x.toFixed(1)+' '+y.toFixed(1)+'h0.1';
+    var x=Math.max(0,Math.min(300,(r[0]-start)/span*300));
+    var y=80-(r[i]-lo+pad)/(hi-lo+2*pad)*80;
+    d+=(prev===null||r[0]-prev>bucket*2.5?'M':'L')+x.toFixed(1)+' '+y.toFixed(1)+'h0.1';
     prev=r[0];
   });
-  var el=document.createElement('div');
+  var el=document.createElement('div'),label=document.createElement('div');
   el.className='chart';
-  el.innerHTML=title+': от '+lo+' до '+hi+' '+unit+'<svg viewBox="0 0 300 80" preserveAspectRatio="none"><path d="'+d+'"/></svg>';
-  box.appendChild(el);
+  label.textContent=title+': от '+Number(lo.toFixed(2))+' до '+Number(hi.toFixed(2))+' '+unit;
+  var svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+  svg.setAttribute('viewBox','0 0 300 80');svg.setAttribute('preserveAspectRatio','none');
+  var path=document.createElementNS('http://www.w3.org/2000/svg','path');
+  path.setAttribute('d',d);svg.appendChild(path);
+  el.appendChild(label);el.appendChild(svg);box.appendChild(el);
+  return true;
 }
-document.querySelectorAll('.ups').forEach(function(u){
-  var num=function(label){
-    var found=null;
-    u.querySelectorAll('.s').forEach(function(s){
-      if(s.querySelector('span').textContent===label)found=parseFloat(s.querySelector('b').textContent);
+function setupHistory(u){
+  var ups=u.dataset.ups;
+  if(!ups)return;
+  var ranges={'2h':'2 часа','24h':'Сутки','7d':'Неделя','30d':'Месяц'};
+  var wrap=document.createElement('div');wrap.className='history';
+  wrap.innerHTML='<div class="history-head"><span>Серверная история</span><div class="range-switch" role="group" aria-label="Период графиков">'+
+    Object.keys(ranges).map(function(r){return '<button type="button" data-range="'+r+'" aria-pressed="false">'+ranges[r]+'</button>'}).join('')+
+    '</div></div><div class="chart-status" role="status">Загрузка…</div><div class="charts"></div>';
+  u.appendChild(wrap);
+  var box=wrap.querySelector('.charts'),status=wrap.querySelector('.chart-status'),serial=0,selected='2h';
+  var buttons=Array.prototype.slice.call(wrap.querySelectorAll('[data-range]'));
+  function load(range){
+    if(!range)range=selected;
+    if(!ranges[range])range='2h';
+    selected=range;
+    try{sessionStorage.setItem('nut-chart-range:'+ups,range)}catch(e){}
+    buttons.forEach(function(b){b.setAttribute('aria-pressed',String(b.dataset.range===range))});
+    var ticket=++serial;box.textContent='';status.hidden=false;status.textContent='Загрузка…';
+    fetch('/nut-history?ups='+encodeURIComponent(ups)+'&range='+encodeURIComponent(range)).then(function(r){
+      if(!r.ok)throw new Error('HTTP '+r.status);
+      return r.json();
+    }).then(function(payload){
+      if(ticket!==serial)return;
+      var samples=payload.samples||[],start=Number(payload.start),end=Number(payload.end),bucket=Number(payload.bucket);
+      if(!samples.length){status.textContent='Нет серверных данных за выбранный период';return}
+      var drawn=0;
+      [['Нагрузка','%'],['Заряд','%'],['Вход','В'],['Выход','В'],['Температура','°C']].forEach(function(m,k){
+        if(chart(box,m[0],m[1],samples,k+1,start,end,bucket))drawn++;
+      });
+      if(!drawn){status.textContent='В выбранном периоде нет числовых метрик';return}
+      status.hidden=true;
+    }).catch(function(){
+      if(ticket===serial)status.textContent='Не удалось загрузить серверную историю';
     });
-    return isNaN(found)?null:found;
-  };
-  var charge=parseFloat(u.querySelector('.charge').textContent);
-  var row=[Date.now(),num('Нагрузка'),isNaN(charge)?null:charge,num('Входное напряжение'),num('Выходное напряжение'),num('Температура')];
-  var key='ups-history:'+u.querySelector('.name').textContent.trim(),hist=[];
-  try{hist=JSON.parse(localStorage.getItem(key))||[]}catch(e){}
-  hist=hist.filter(function(r){return row[0]-r[0]<7200000});
-  hist.push(row);
-  try{localStorage.setItem(key,JSON.stringify(hist))}catch(e){}
-  var box=document.createElement('div');
-  box.className='charts';
-  u.appendChild(box);
-  [['Нагрузка','%'],['Заряд','%'],['Вход','В'],['Выход','В'],['Температура','°C']].forEach(function(m,k){
-    chart(box,m[0],m[1],hist,k+1);
+  }
+  buttons.forEach(function(b){b.addEventListener('click',function(){load(b.dataset.range)})});
+  var initial='2h';
+  try{initial=sessionStorage.getItem('nut-chart-range:'+ups)||initial}catch(e){}
+  load(initial);
+  u.historyReload=function(){load(selected)};
+}
+document.querySelectorAll('.ups[data-ups]').forEach(setupHistory);
+function metricText(value,digits){
+  if(value===null||value===undefined||!isFinite(Number(value)))return '—';
+  return String(Number(Number(value).toFixed(digits)));
+}
+function setStat(u,label,value,digits){
+  u.querySelectorAll('.s').forEach(function(s){
+    if(s.querySelector('span').textContent!==label)return;
+    var text=metricText(value,digits);s.querySelector('b').textContent=text;
+    s.style.display=text==='—'?'none':'';
   });
-});
+}
+function runtimeText(value){
+  var seconds=Number(value);
+  if(!isFinite(seconds)||seconds<0)return '—';
+  seconds=Math.floor(seconds);
+  var h=String(Math.floor(seconds/3600)).padStart(2,'0');
+  var m=String(Math.floor(seconds%3600/60)).padStart(2,'0');
+  var s=String(seconds%60).padStart(2,'0');
+  return h+':'+m+':'+s;
+}
+function applySample(sample,serverTime,staleAfter){
+  var target=null;
+  document.querySelectorAll('.ups[data-ups]').forEach(function(u){if(u.dataset.ups===sample.ups)target=u});
+  if(!target)return;
+  var charge=parseFloat(sample.charge),load=parseFloat(sample.load);
+  target.querySelector('.charge').textContent=metricText(sample.charge,1);
+  target.querySelector('.load').textContent=metricText(sample.load,1);
+  target.querySelector('.ring').style.setProperty('--p',isFinite(charge)?charge:0);
+  target.querySelector('.bar i').style.width=Math.min(isFinite(load)?load:0,100)+'%';
+  setStat(target,'Нагрузка',sample.load,1);
+  setStat(target,'Входное напряжение',sample.input_voltage,1);
+  setStat(target,'Выходное напряжение',sample.output_voltage,1);
+  setStat(target,'Температура',sample.temperature,1);
+  target.querySelectorAll('.s').forEach(function(s){
+    if(s.querySelector('span').textContent!=='Время от батареи')return;
+    var text=runtimeText(sample.runtime);s.querySelector('b').textContent=text;
+    s.style.display=text==='—'?'none':'';
+  });
+  var badge=target.querySelector('.badge');
+  badge.dataset.status=sample.status||'';badge.dataset.driverState=sample.driver_state||'';
+  var reference=Number(serverTime)||Date.now()/1000;
+  var age=Math.max(0,reference-Number(sample.ts)),limit=Number(staleAfter)||90;
+  var state=nutClassify(badge.dataset.status,badge.dataset.driverState,charge);
+  if(age>limit){
+    state=nutClassify('OL DATASTALE','reconnect.wait',charge);
+    state.note='Нет свежих серверных данных более '+limit+' секунд. Показаны последние сохранённые значения.';
+  }
+  renderUps(target,state);
+}
+function refreshCurrent(){
+  return fetch('/nut-history?current=1').then(function(r){
+    if(!r.ok)throw new Error('HTTP '+r.status);return r.json();
+  }).then(function(payload){
+    (payload.samples||[]).forEach(function(sample){applySample(sample,payload.server_time,payload.stale_after)});
+    var date=document.querySelector('.date');if(date)date.textContent=new Date().toLocaleString('ru-RU');
+    var live=document.getElementById('live-status');
+    if(live)live.textContent='Обновлено '+new Date().toLocaleTimeString('ru-RU');
+  }).catch(function(){
+    var live=document.getElementById('live-status');if(live)live.textContent='Ошибка автообновления';
+  });
+}
+function setupTelegramLog(){
+  var main=document.querySelector('main');if(!main)return null;
+  var section=document.createElement('section');section.className='panel telegram-log';
+  section.innerHTML='<div class="history-head"><h2>Журнал Telegram</h2><label>Статус <select id="delivery-filter"><option value="">Все</option><option value="sent">Доставлено</option><option value="failed">Ошибка</option><option value="pending">Отправляется</option><option value="skipped">Пропущено</option></select></label></div>'+
+    '<div class="chart-status" role="status">Загрузка…</div><div class="delivery-list"><table class="delivery-table"><thead><tr><th>Время</th><th>ИБП</th><th>Событие</th><th>Сообщение</th><th>Статус</th><th>Дубли</th><th>Результат</th></tr></thead><tbody></tbody></table></div>';
+  main.insertBefore(section,document.querySelector('footer'));
+  var tbody=section.querySelector('tbody'),status=section.querySelector('.chart-status'),filter=section.querySelector('#delivery-filter'),latest=[];
+  var labels={sent:'Доставлено',failed:'Ошибка',pending:'Отправляется',skipped:'Пропущено'};
+  function cell(row,label,value,css){
+    var td=row.insertCell();td.dataset.label=label;td.textContent=value;
+    if(css)td.className=css;return td;
+  }
+  function draw(){
+    var list=latest.filter(function(item){return !filter.value||item.status===filter.value});
+    tbody.textContent='';
+    if(!list.length){
+      var row=tbody.insertRow(),td=row.insertCell();td.colSpan=7;td.textContent='Записей пока нет';return;
+    }
+    list.forEach(function(item){
+      var row=tbody.insertRow();row.className='delivery-'+item.status;
+      cell(row,'Время',new Date(item.ts*1000).toLocaleString('ru-RU'));
+      cell(row,'ИБП',item.ups||'Ручная проверка');cell(row,'Событие',item.event_type);
+      cell(row,'Сообщение',item.title);cell(row,'Статус',labels[item.status]||item.status,'delivery-status '+item.status);
+      cell(row,'Дубли',item.duplicates?'подавлено: '+item.duplicates:'—');
+      cell(row,'Результат',item.error||(item.http_code?'HTTP '+item.http_code:'—'));
+    });
+  }
+  function load(){
+    return fetch('/nut-history?telegram=1&limit=50').then(function(r){
+      if(!r.ok)throw new Error('HTTP '+r.status);return r.json();
+    }).then(function(payload){latest=payload.notifications||[];status.hidden=true;draw()})
+      .catch(function(){status.hidden=false;status.textContent='Не удалось загрузить журнал Telegram'});
+  }
+  filter.addEventListener('change',draw);load();
+  return load;
+}
+var telegramReload=setupTelegramLog();
+function refreshAll(){
+  refreshCurrent();
+  document.querySelectorAll('.ups[data-ups]').forEach(function(u){if(u.historyReload)u.historyReload()});
+  if(telegramReload)telegramReload();
+}
+var refreshLink=document.getElementById('refresh-now');
+if(refreshLink)refreshLink.addEventListener('click',function(event){event.preventDefault();refreshAll()});
+refreshCurrent();
 var n=10;
 setInterval(function(){
-  if(--n<=0){location.reload();n=10}
+  if(--n<=0){if(!document.hidden)refreshCurrent();n=10}
   document.getElementById('t').textContent=n;
 },1000);
+setInterval(function(){
+  if(document.hidden)return;
+  document.querySelectorAll('.ups[data-ups]').forEach(function(u){if(u.historyReload)u.historyReload()});
+},60000);
+setInterval(function(){if(!document.hidden&&telegramReload)telegramReload()},30000);
 </script>
 <script>
 (function(){
@@ -580,66 +960,628 @@ setInterval(function(){
 HTML_ONE
 chmod 644 /etc/nut/upsstats.html /etc/nut/upsstats-single.html
 
+cat > /usr/local/bin/nut-metrics.py <<'METRICS'
+#!/usr/bin/env python3
+"""Сбор метрик всех ИБП из hosts.conf в SQLite."""
+import math
+import os
+import shlex
+import sqlite3
+import subprocess
+import sys
+import time
+
+os.umask(0o007)
+DB_PATH = os.environ.get("NUT_METRICS_DB", "/var/lib/nut-history/metrics.db")
+HOSTS_CONF = os.environ.get("NUT_HOSTS_CONF", "/etc/nut/hosts.conf")
+POLL_INTERVAL = int(os.environ.get("NUT_POLL_INTERVAL", "30"))
+RETENTION_DAYS = int(os.environ.get("NUT_RETENTION_DAYS", "35"))
+if POLL_INTERVAL < 5 or RETENTION_DAYS < 1:
+    raise SystemExit("NUT_POLL_INTERVAL должен быть >= 5, NUT_RETENTION_DAYS >= 1")
+
+
+def open_db(path=DB_PATH):
+    db = sqlite3.connect(path, timeout=10)
+    db.execute("PRAGMA journal_mode=WAL")
+    db.execute("PRAGMA synchronous=NORMAL")
+    db.execute("PRAGMA busy_timeout=5000")
+    db.execute("PRAGMA wal_autocheckpoint=1000")
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS samples (
+            ts INTEGER NOT NULL,
+            ups TEXT NOT NULL,
+            load REAL,
+            charge REAL,
+            runtime REAL,
+            input_voltage REAL,
+            output_voltage REAL,
+            temperature REAL,
+            status TEXT,
+            driver_state TEXT,
+            PRIMARY KEY (ups, ts)
+        ) WITHOUT ROWID
+    """)
+    columns = {row[1] for row in db.execute("PRAGMA table_info(samples)")}
+    if "runtime" not in columns:
+        db.execute("ALTER TABLE samples ADD COLUMN runtime REAL")
+    db.commit()
+    return db
+
+
+def normalize_target(value):
+    value = value.strip()
+    return value if "@" in value else value + "@localhost"
+
+
+def read_ups_hosts(path=HOSTS_CONF):
+    targets = []
+    try:
+        with open(path, encoding="utf-8") as source:
+            for line in source:
+                try:
+                    fields = shlex.split(line, comments=True)
+                except ValueError:
+                    continue
+                if len(fields) >= 2 and fields[0] == "MONITOR":
+                    targets.append(normalize_target(fields[1]))
+    except FileNotFoundError:
+        pass
+    if not targets:
+        result = subprocess.run(
+            ["upsc", "-l"], capture_output=True, text=True, timeout=10, check=False
+        )
+        if result.returncode == 0:
+            targets = [normalize_target(line) for line in result.stdout.splitlines() if line.strip()]
+    return sorted(set(targets))
+
+
+def read_ups(target):
+    try:
+        result = subprocess.run(
+            ["upsc", target], capture_output=True, text=True, timeout=10, check=False
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError("тайм-аут upsc") from exc
+    if result.returncode != 0:
+        raise RuntimeError(result.stderr.strip() or "upsc завершился с ошибкой")
+    values = {}
+    for line in result.stdout.splitlines():
+        if ":" in line:
+            key, value = line.split(":", 1)
+            values[key.strip()] = value.strip()
+    if not values:
+        raise RuntimeError("upsc вернул пустой ответ")
+    return values
+
+
+def number(values, key):
+    try:
+        value = float(values[key])
+        return value if math.isfinite(value) else None
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def communication_problem(values):
+    flags = set(values.get("ups.status", "").upper().split())
+    driver = values.get("driver.state", "").strip().lower()
+    if driver.startswith("reconnect") or driver == "stopped":
+        return "драйвер не передаёт актуальные данные"
+    if flags.intersection({"DATASTALE", "STALE", "NOCOMM", "COMMBAD"}):
+        return "NUT помечает данные как устаревшие или недоступные"
+    return None
+
+
+def collect_all(db, targets, now=None):
+    stamp = int(time.time() if now is None else now)
+    saved = 0
+    for target in targets:
+        try:
+            values = read_ups(target)
+        except (OSError, RuntimeError) as exc:
+            if target not in collect_all.failures:
+                print(f"{target}: сбор метрик недоступен: {exc}", file=sys.stderr, flush=True)
+                collect_all.failures.add(target)
+            continue
+        problem = communication_problem(values)
+        if problem:
+            if target not in collect_all.failures:
+                print(f"{target}: {problem}", file=sys.stderr, flush=True)
+                collect_all.failures.add(target)
+            continue
+        if target in collect_all.failures:
+            print(f"{target}: сбор метрик восстановлен", file=sys.stderr, flush=True)
+            collect_all.failures.discard(target)
+        db.execute("""
+            INSERT OR REPLACE INTO samples (
+                ts, ups, load, charge, runtime, input_voltage, output_voltage,
+                temperature, status, driver_state
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            stamp, target, number(values, "ups.load"), number(values, "battery.charge"),
+            number(values, "battery.runtime"), number(values, "input.voltage"),
+            number(values, "output.voltage"),
+            number(values, "ups.temperature"), values.get("ups.status"),
+            values.get("driver.state"),
+        ))
+        saved += 1
+    db.commit()
+    return saved
+
+
+collect_all.failures = set()
+
+
+def retain(db, now=None, days=RETENTION_DAYS):
+    current = int(time.time() if now is None else now)
+    cursor = db.execute("DELETE FROM samples WHERE ts < ?", (current - days * 86400,))
+    db.commit()
+    db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    return cursor.rowcount
+
+
+def main():
+    once = "--once" in sys.argv
+    db = open_db()
+    next_cleanup = 0
+    try:
+        while True:
+            started = time.monotonic()
+            saved = collect_all(db, read_ups_hosts())
+            if once:
+                print(f"OK: сохранено метрик ИБП: {saved}")
+            now = time.time()
+            if now >= next_cleanup:
+                retain(db, now)
+                next_cleanup = now + 3600
+            if once:
+                break
+            time.sleep(max(1, POLL_INTERVAL - (time.monotonic() - started)))
+    finally:
+        db.close()
+
+
+if __name__ == "__main__":
+    main()
+METRICS
+cat > /usr/local/bin/nut-notify.py <<'NOTIFY'
+#!/usr/bin/env python3
+"""Telegram-уведомления с дедупликацией и журналом доставки."""
+import json
+import os
+import shlex
+import sqlite3
+import subprocess
+import sys
+import time
+
+os.umask(0o007)
+DB_PATH = os.environ.get("NUT_NOTIFY_DB", "/var/lib/nut-history/notifications.db")
+CONF = os.environ.get("NUT_TELEGRAM_CONF", "/etc/nut/telegram.conf")
+PENDING_TIMEOUT = 300
+CATEGORIES = {
+    "ONBATT": "power", "ONLINE": "power", "LOWBATT": "battery",
+    "COMMBAD": "communication", "NOCOMM": "communication",
+    "COMMOK": "communication", "REPLBATT": "replace_battery",
+}
+TITLES = {
+    "ONBATT": "⚠️ Нет 220 В, работа от батареи",
+    "ONLINE": "✅ Питание 220 В восстановлено",
+    "LOWBATT": "🪫 Батарея почти разряжена",
+    "COMMBAD": "❌ Потеряна связь с ИБП",
+    "COMMOK": "🔌 Связь с ИБП восстановлена",
+    "NOCOMM": "❌ ИБП недоступен",
+    "REPLBATT": "🔋 Пора заменить батарею",
+}
+
+
+def open_db(path=DB_PATH):
+    db = sqlite3.connect(path, timeout=10)
+    db.execute("PRAGMA journal_mode=WAL")
+    db.execute("PRAGMA synchronous=NORMAL")
+    db.execute("PRAGMA busy_timeout=5000")
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS deliveries (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ts INTEGER NOT NULL,
+            updated_ts INTEGER,
+            ups TEXT NOT NULL,
+            event_type TEXT NOT NULL,
+            category TEXT NOT NULL,
+            title TEXT NOT NULL,
+            text TEXT NOT NULL,
+            status TEXT NOT NULL,
+            http_code INTEGER,
+            error TEXT,
+            duplicates INTEGER NOT NULL DEFAULT 0
+        )
+    """)
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS notification_state (
+            ups TEXT NOT NULL,
+            category TEXT NOT NULL,
+            last_type TEXT NOT NULL,
+            last_ts INTEGER NOT NULL,
+            PRIMARY KEY (ups, category)
+        ) WITHOUT ROWID
+    """)
+    db.execute("CREATE INDEX IF NOT EXISTS deliveries_ups_id ON deliveries(ups, id)")
+    db.execute("""
+        CREATE UNIQUE INDEX IF NOT EXISTS one_pending_delivery
+        ON deliveries(ups, event_type) WHERE status = 'pending' AND event_type <> 'MANUAL'
+    """)
+    db.commit()
+    return db
+
+
+def claim_delivery(db, ups, event_type, title, text, now=None, dedup=True):
+    stamp = int(time.time() if now is None else now)
+    category = CATEGORIES.get(event_type, event_type.lower() or "manual")
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        if dedup:
+            state = db.execute("""
+                SELECT last_type FROM notification_state WHERE ups = ? AND category = ?
+            """, (ups, category)).fetchone()
+            if state and state[0] == event_type:
+                row = db.execute("""
+                    SELECT id FROM deliveries
+                    WHERE ups = ? AND event_type = ? AND status = 'sent'
+                    ORDER BY id DESC LIMIT 1
+                """, (ups, event_type)).fetchone()
+                if row:
+                    db.execute("UPDATE deliveries SET duplicates = duplicates + 1 WHERE id = ?", row)
+                db.commit()
+                return None
+            pending = db.execute("""
+                SELECT id, updated_ts FROM deliveries
+                WHERE ups = ? AND event_type = ? AND status = 'pending'
+            """, (ups, event_type)).fetchone()
+            if pending and stamp - pending[1] < PENDING_TIMEOUT:
+                db.execute("UPDATE deliveries SET duplicates = duplicates + 1 WHERE id = ?", (pending[0],))
+                db.commit()
+                return None
+            if pending:
+                db.execute("""
+                    UPDATE deliveries SET status = 'failed', updated_ts = ?,
+                        error = 'Превышено время ожидания отправки' WHERE id = ?
+                """, (stamp, pending[0]))
+        cursor = db.execute("""
+            INSERT INTO deliveries (ts, updated_ts, ups, event_type, category,
+                                    title, text, status)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 'pending')
+        """, (stamp, stamp, ups, event_type, category, title, text))
+        db.commit()
+        return cursor.lastrowid
+    except Exception:
+        db.rollback()
+        raise
+
+
+def finalize_delivery(db, delivery_id, status, http_code=None, error="", now=None):
+    stamp = int(time.time() if now is None else now)
+    row = db.execute(
+        "SELECT ups, event_type, category FROM deliveries WHERE id = ?", (delivery_id,)
+    ).fetchone()
+    if not row:
+        raise ValueError("Запись доставки не найдена")
+    with db:
+        db.execute("""
+            UPDATE deliveries SET status = ?, http_code = ?, error = ?, updated_ts = ?
+            WHERE id = ?
+        """, (status, http_code, error[:500] or None, stamp, delivery_id))
+        if status == "sent":
+            db.execute("""
+                INSERT INTO notification_state (ups, category, last_type, last_ts)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(ups, category) DO UPDATE SET
+                    last_type = excluded.last_type, last_ts = excluded.last_ts
+            """, (row[0], row[2], row[1], stamp))
+
+
+def load_config(path=CONF):
+    values = {}
+    with open(path, encoding="utf-8") as source:
+        for line in source:
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("export "):
+                line = line[7:].strip()
+            fields = shlex.split(line, comments=True)
+            if fields and "=" in fields[0]:
+                key, value = fields[0].split("=", 1)
+                values[key] = value
+    return values
+
+
+def read_metric(ups, name):
+    try:
+        result = subprocess.run(
+            ["upsc", ups, name], capture_output=True, text=True, timeout=5, check=False
+        )
+        return result.stdout.strip() if result.returncode == 0 else ""
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def build_message(ups, event_type, custom_title=None):
+    title = TITLES.get(event_type, custom_title or "Проверка")
+    lines = [title]
+    if ups:
+        lines.append("ИБП: " + ups)
+        if event_type not in ("COMMBAD", "NOCOMM"):
+            for key, label, suffix in (
+                ("battery.charge", "Заряд", "%"),
+                ("ups.load", "Нагрузка", "%"),
+                ("input.voltage", "Вход", " В"),
+            ):
+                value = read_metric(ups, key)
+                if value:
+                    lines.append(f"{label}: {value}{suffix}")
+            runtime = read_metric(ups, "battery.runtime").split(".")[0]
+            if runtime.isdigit() and int(runtime) > 0:
+                lines.append(f"Осталось: около {int(runtime) // 60} мин")
+    lines.append(time.strftime("%d.%m.%Y %H:%M:%S"))
+    return title, "\n".join(lines)
+
+
+def send_telegram(config, text):
+    token, chat_id = config.get("TOKEN", ""), config.get("CHAT_ID", "")
+    if not token or not chat_id:
+        return "skipped", None, "TOKEN или CHAT_ID не настроен"
+    command = [
+        "curl", "-sS", "-K", "-", "--connect-timeout", "10", "--max-time", "20",
+        "--write-out", "\n%{http_code}", "--data-urlencode", "chat_id=" + chat_id,
+        "--data-urlencode", "text=" + text,
+    ]
+    if config.get("PROXY"):
+        command[1:1] = ["--proxy", config["PROXY"]]
+    url_config = f'url = "https://api.telegram.org/bot{token}/sendMessage"\n'
+    try:
+        result = subprocess.run(
+            command, input=url_config, capture_output=True, text=True, timeout=30, check=False
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return "failed", None, str(exc)
+    body, separator, code_text = result.stdout.rpartition("\n")
+    if not separator:
+        body, code_text = result.stdout, ""
+    try:
+        http_code = int(code_text) if code_text else None
+    except ValueError:
+        http_code = None
+    if result.returncode != 0:
+        return "failed", http_code, result.stderr.strip() or "Ошибка curl"
+    try:
+        response = json.loads(body)
+    except json.JSONDecodeError:
+        response = {}
+    if http_code == 200 and response.get("ok") is True:
+        return "sent", http_code, ""
+    return "failed", http_code, response.get("description") or f"Telegram HTTP {http_code}"
+
+
+def main():
+    ups = os.environ.get("UPSNAME", "")
+    event_type = os.environ.get("NOTIFYTYPE", "")
+    title, text = build_message(ups, event_type, sys.argv[1] if len(sys.argv) > 1 else None)
+    db = open_db()
+    try:
+        delivery_id = claim_delivery(
+            db, ups, event_type or "MANUAL", title, text, dedup=bool(ups and event_type)
+        )
+        if delivery_id is None:
+            print(f"{ups}: повторное {event_type} подавлено", file=sys.stderr)
+            return 0
+        if ups and event_type in ("ONBATT", "ONLINE"):
+            subprocess.run(
+                ["/usr/local/bin/nut-log.py", event_type, ups],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
+            )
+        try:
+            config = load_config()
+            status, http_code, error = send_telegram(config, text)
+        except Exception as exc:
+            status, http_code, error = "failed", None, str(exc)
+        finalize_delivery(db, delivery_id, status, http_code, error)
+        if status == "sent":
+            print(f"{ups or 'manual'}: Telegram доставлено")
+            return 0
+        if status == "skipped":
+            print(error, file=sys.stderr)
+            return 0
+        print(f"Telegram: {error}", file=sys.stderr)
+        return 1
+    finally:
+        db.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+NOTIFY
 cat > /usr/local/bin/nut-telegram.sh <<'TG'
 #!/bin/bash
-. /etc/nut/telegram.conf
-case "${NOTIFYTYPE:-}" in
-  ONBATT|ONLINE) /usr/local/bin/nut-log.py "$NOTIFYTYPE" "$UPSNAME" || true ;;
-esac
-case "${NOTIFYTYPE:-}" in
-  ONBATT)   TITLE="⚠️ Нет 220 В, работа от батареи" ;;
-  ONLINE)   TITLE="✅ Питание 220 В восстановлено" ;;
-  LOWBATT)  TITLE="🪫 Батарея почти разряжена" ;;
-  COMMBAD)  TITLE="❌ Потеряна связь с ИБП" ;;
-  COMMOK)   TITLE="🔌 Связь с ИБП восстановлена" ;;
-  NOCOMM)   TITLE="❌ ИБП недоступен" ;;
-  REPLBATT) TITLE="🔋 Пора заменить батарею" ;;
-  *)        TITLE="${1:-Проверка}" ;;
-esac
-get() { upsc "$UPSNAME" "$1" 2>/dev/null; }
-TEXT="$TITLE"
-if [ -n "${UPSNAME:-}" ]; then
-  TEXT+=$'\n'"ИБП: $UPSNAME"
-  case "${NOTIFYTYPE:-}" in
-    COMMBAD|NOCOMM) ;;
-    *)
-      v=$(get battery.charge);  [ -n "$v" ] && TEXT+=$'\n'"Заряд: $v%"
-      v=$(get ups.load);        [ -n "$v" ] && TEXT+=$'\n'"Нагрузка: $v%"
-      v=$(get input.voltage);   [ -n "$v" ] && TEXT+=$'\n'"Вход: $v В"
-      v=$(get battery.runtime); v=${v%.*}
-      [ "${v:-0}" -gt 0 ] && TEXT+=$'\n'"Осталось: около $((v/60)) мин"
-      ;;
-  esac
+if [ "$(id -u)" -eq 0 ]; then
+  exec runuser -u nut -- /usr/bin/python3 /usr/local/bin/nut-notify.py "$@"
 fi
-TEXT+=$'\n'"$(date '+%d.%m.%Y %H:%M:%S')"
-printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$TOKEN" |
-curl -sS -K - ${PROXY:+--proxy "$PROXY"} \
-  --max-time 20 --retry 5 --retry-delay 10 --retry-all-errors \
-  --data-urlencode "chat_id=$CHAT_ID" --data-urlencode "text=$TEXT"
+exec /usr/bin/python3 /usr/local/bin/nut-notify.py "$@"
 TG
 cat > /usr/local/bin/nut-log.py <<'LOG'
 #!/usr/bin/env python3
-import os, sqlite3, sys, time
-os.umask(0o027)
-db = sqlite3.connect("/var/lib/nut-history/events.db", timeout=10)
-with db:
+import os
+import sqlite3
+import sys
+import time
+
+os.umask(0o007)
+DB_PATH = os.environ.get("NUT_EVENTS_DB", "/var/lib/nut-history/events.db")
+
+
+def open_db(path=DB_PATH):
+    db = sqlite3.connect(path, timeout=10)
+    db.execute("PRAGMA journal_mode=WAL")
+    db.execute("PRAGMA busy_timeout=5000")
     db.execute("CREATE TABLE IF NOT EXISTS events(ts INTEGER, ups TEXT, type TEXT)")
-    db.execute("INSERT INTO events VALUES(?,?,?)", (int(time.time()), sys.argv[2], sys.argv[1]))
+    db.execute("CREATE INDEX IF NOT EXISTS events_ups_ts ON events(ups, ts)")
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS event_state (
+            ups TEXT PRIMARY KEY, last_type TEXT NOT NULL, last_ts INTEGER NOT NULL
+        )
+    """)
+    db.commit()
+    return db
+
+
+def log_event(event_type, ups, db_path=DB_PATH, now=None):
+    stamp = int(time.time() if now is None else now)
+    db = open_db(db_path)
+    try:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT last_type FROM event_state WHERE ups = ?", (ups,)).fetchone()
+        if row is None:
+            previous = db.execute(
+                "SELECT type FROM events WHERE ups = ? ORDER BY rowid DESC LIMIT 1", (ups,)
+            ).fetchone()
+            last_type = previous[0] if previous else None
+        else:
+            last_type = row[0]
+        if last_type == event_type:
+            db.commit()
+            return False
+        db.execute("INSERT INTO events VALUES (?, ?, ?)", (stamp, ups, event_type))
+        db.execute("""
+            INSERT INTO event_state (ups, last_type, last_ts) VALUES (?, ?, ?)
+            ON CONFLICT(ups) DO UPDATE SET last_type = excluded.last_type, last_ts = excluded.last_ts
+        """, (ups, event_type, stamp))
+        db.commit()
+        return True
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
+
+
+if __name__ == "__main__" and len(sys.argv) == 3:
+    log_event(sys.argv[1], sys.argv[2])
 LOG
 cat > /usr/local/bin/nut-login.py <<'LOGIN'
 #!/usr/bin/env python3
-import base64, getpass, hashlib, hmac, json, os, secrets, sys, threading, time
+import base64, getpass, hashlib, hmac, json, os, secrets, sqlite3, sys, threading, time
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs
 
 CONF = os.environ.get("NUT_AUTH", "/etc/nut/webauth.json")
+METRICS_DB = os.environ.get("NUT_METRICS_DB", "/var/lib/nut-history/metrics.db")
+NOTIFY_DB = os.environ.get("NUT_NOTIFY_DB", "/var/lib/nut-history/notifications.db")
 TTL = 12 * 3600
+STALE_AFTER = max(90, int(os.environ.get("NUT_POLL_INTERVAL", "30")) * 3)
+RANGES = {
+    "2h": (2 * 3600, 30),
+    "24h": (24 * 3600, 6 * 60),
+    "7d": (7 * 86400, 42 * 60),
+    "30d": (30 * 86400, 3 * 3600),
+}
+
 
 def digest(pw, salt):
     return hashlib.pbkdf2_hmac("sha256", pw.encode(), bytes.fromhex(salt), 300000).hex()
 
-if "--setpass" in sys.argv:
+
+def metrics_payload(ups, range_name, db_path=METRICS_DB, now=None):
+    if not ups or len(ups) > 255 or any(ord(char) < 32 for char in ups):
+        raise ValueError("Некорректный идентификатор ИБП")
+    if range_name not in RANGES:
+        raise ValueError("Допустимые периоды: 2h, 24h, 7d, 30d")
+    seconds, bucket = RANGES[range_name]
+    end = int(time.time() if now is None else now)
+    start = end - seconds
+    payload = {"ups": ups, "range": range_name, "start": start, "end": end,
+               "bucket": bucket, "samples": []}
+    if not os.path.exists(db_path):
+        return payload
+    db = sqlite3.connect("file:" + db_path + "?mode=ro", uri=True)
+    try:
+        db.execute("PRAGMA busy_timeout=5000")
+        rows = db.execute("""
+            SELECT (ts / ?) * ? AS bucket,
+                   ROUND(AVG(load), 2), ROUND(AVG(charge), 2),
+                   ROUND(AVG(input_voltage), 2), ROUND(AVG(output_voltage), 2),
+                   ROUND(AVG(temperature), 2)
+            FROM samples
+            WHERE ups = ? AND ts >= ? AND ts <= ?
+            GROUP BY bucket
+            ORDER BY bucket
+        """, (bucket, bucket, ups, start, end)).fetchall()
+        payload["samples"] = [list(row) for row in rows]
+    finally:
+        db.close()
+    return payload
+
+
+def current_payload(db_path=METRICS_DB, now=None):
+    payload = {"server_time": int(time.time() if now is None else now),
+               "stale_after": STALE_AFTER, "samples": []}
+    if not os.path.exists(db_path):
+        return payload
+    db = sqlite3.connect("file:" + db_path + "?mode=ro", uri=True)
+    try:
+        db.execute("PRAGMA busy_timeout=5000")
+        rows = db.execute("""
+            SELECT s.ups, s.ts, s.load, s.charge, s.runtime,
+                   s.input_voltage, s.output_voltage, s.temperature,
+                   s.status, s.driver_state
+            FROM samples s
+            JOIN (SELECT ups, MAX(ts) AS ts FROM samples GROUP BY ups) latest
+              ON latest.ups = s.ups AND latest.ts = s.ts
+            ORDER BY s.ups
+        """).fetchall()
+        keys = ("ups", "ts", "load", "charge", "runtime", "input_voltage",
+                "output_voltage", "temperature", "status", "driver_state")
+        payload["samples"] = [dict(zip(keys, row)) for row in rows]
+    finally:
+        db.close()
+    return payload
+
+
+def telegram_payload(ups="", limit=50, db_path=NOTIFY_DB):
+    if ups and (len(ups) > 255 or any(ord(char) < 32 for char in ups)):
+        raise ValueError("Некорректный идентификатор ИБП")
+    try:
+        limit = int(limit)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Некорректный limit") from exc
+    if limit < 1 or limit > 200:
+        raise ValueError("limit должен быть от 1 до 200")
+    payload = {"notifications": []}
+    if not os.path.exists(db_path):
+        return payload
+    db = sqlite3.connect("file:" + db_path + "?mode=ro", uri=True)
+    try:
+        db.execute("PRAGMA busy_timeout=5000")
+        if ups:
+            rows = db.execute("""
+                SELECT id, ts, ups, event_type, title, status, http_code,
+                       error, duplicates FROM deliveries
+                WHERE ups = ? ORDER BY id DESC LIMIT ?
+            """, (ups, limit)).fetchall()
+        else:
+            rows = db.execute("""
+                SELECT id, ts, ups, event_type, title, status, http_code,
+                       error, duplicates FROM deliveries
+                ORDER BY id DESC LIMIT ?
+            """, (limit,)).fetchall()
+        keys = ("id", "ts", "ups", "event_type", "title", "status",
+                "http_code", "error", "duplicates")
+        payload["notifications"] = [dict(zip(keys, row)) for row in rows]
+    finally:
+        db.close()
+    return payload
+
+
+def set_password():
     user = input("Логин [admin]: ") or "admin"
     pw = getpass.getpass("Пароль: ")
     if len(pw) < 8 or pw != getpass.getpass("Ещё раз: "):
@@ -647,9 +1589,9 @@ if "--setpass" in sys.argv:
     salt = secrets.token_hex(16)
     with open(CONF, "w") as f:
         json.dump({"user": user, "salt": salt, "hash": digest(pw, salt), "key": secrets.token_hex(32)}, f)
-    sys.exit()
 
-C = json.load(open(CONF))
+
+C = None
 LOCK = threading.Lock()
 
 def sign(exp):
@@ -674,12 +1616,12 @@ p{color:#ff5d6c;text-align:center;margin:14px 0 0}
 <button>Войти</button>ERR</form></html>"""
 
 class H(BaseHTTPRequestHandler):
-    def send(self, code, body="", headers=()):
+    def send(self, code, body="", headers=(), content_type="text/html; charset=utf-8"):
         data = body.encode()
         self.send_response(code)
         for k, v in headers:
             self.send_header(k, v)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Type", content_type)
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
@@ -700,8 +1642,38 @@ class H(BaseHTTPRequestHandler):
         elif self.path.startswith("/nut-history?"):
             if not self.valid():
                 return self.send(401)
-            import sqlite3
-            ups = parse_qs(self.path.split("?", 1)[1]).get("ups", [""])[0]
+            query = parse_qs(self.path.split("?", 1)[1])
+            ups = query.get("ups", [""])[0]
+            if "current" in query:
+                try:
+                    payload = current_payload()
+                except (OSError, sqlite3.Error):
+                    return self.send(503, json.dumps({"error": "База метрик временно недоступна"}, ensure_ascii=False),
+                                     content_type="application/json; charset=utf-8")
+                return self.send(200, json.dumps(payload, ensure_ascii=False),
+                                 content_type="application/json; charset=utf-8")
+            if "telegram" in query:
+                try:
+                    payload = telegram_payload(ups, query.get("limit", [50])[0])
+                except ValueError as exc:
+                    return self.send(400, json.dumps({"error": str(exc)}, ensure_ascii=False),
+                                     content_type="application/json; charset=utf-8")
+                except (OSError, sqlite3.Error):
+                    return self.send(503, json.dumps({"error": "Журнал Telegram временно недоступен"}, ensure_ascii=False),
+                                     content_type="application/json; charset=utf-8")
+                return self.send(200, json.dumps(payload, ensure_ascii=False),
+                                 content_type="application/json; charset=utf-8")
+            if "range" in query:
+                try:
+                    payload = metrics_payload(ups, query["range"][0])
+                except ValueError as exc:
+                    return self.send(400, json.dumps({"error": str(exc)}, ensure_ascii=False),
+                                     content_type="application/json; charset=utf-8")
+                except (OSError, sqlite3.Error):
+                    return self.send(503, json.dumps({"error": "База метрик временно недоступна"}, ensure_ascii=False),
+                                     content_type="application/json; charset=utf-8")
+                return self.send(200, json.dumps(payload, ensure_ascii=False),
+                                 content_type="application/json; charset=utf-8")
             out, start = [], None
             try:
                 db = sqlite3.connect("file:/var/lib/nut-history/events.db?mode=ro", uri=True)
@@ -716,7 +1688,7 @@ class H(BaseHTTPRequestHandler):
                 pass
             if start is not None:
                 out.append([start, None])
-            self.send(200, json.dumps(out[::-1][:50]))
+            self.send(200, json.dumps(out[::-1][:50]), content_type="application/json; charset=utf-8")
         else:
             self.send(200, PAGE.replace("ERR", ""))
 
@@ -734,10 +1706,31 @@ class H(BaseHTTPRequestHandler):
         cookie = f"nut={exp}.{sign(exp)}; Max-Age={TTL}; Path=/; HttpOnly; SameSite=Strict"
         self.send(303, headers=[("Location", "/"), ("Set-Cookie", cookie)])
 
-ThreadingHTTPServer(("127.0.0.1", 8099), H).serve_forever()
+def main():
+    global C
+    if "--setpass" in sys.argv:
+        set_password()
+        return
+    C = json.load(open(CONF))
+    ThreadingHTTPServer(("127.0.0.1", 8099), H).serve_forever()
+
+
+if __name__ == "__main__":
+    main()
 LOGIN
-chmod 755 /usr/local/bin/nut-telegram.sh /usr/local/bin/nut-log.py
+chmod 755 /usr/local/bin/nut-telegram.sh /usr/local/bin/nut-log.py /usr/local/bin/nut-metrics.py /usr/local/bin/nut-notify.py
 install -d -o nut -g www-data -m 2750 /var/lib/nut-history
+for f in /var/lib/nut-history/*.db /var/lib/nut-history/*.db-wal /var/lib/nut-history/*.db-shm; do
+  [ ! -e "$f" ] || { chown nut:www-data "$f"; chmod 660 "$f"; }
+done
+if [ ! -f /etc/nut/metrics.conf ]; then
+  cat > /etc/nut/metrics.conf <<'METRICS_CONF'
+NUT_POLL_INTERVAL=30
+NUT_RETENTION_DAYS=35
+METRICS_CONF
+fi
+chown root:root /etc/nut/metrics.conf
+chmod 644 /etc/nut/metrics.conf
 
 if [ ! -f /etc/nut/telegram.conf ]; then
   printf 'TOKEN=""\nCHAT_ID=""\nPROXY=""\n' > /etc/nut/telegram.conf
@@ -746,20 +1739,45 @@ chown root:nut /etc/nut/telegram.conf; chmod 640 /etc/nut/telegram.conf
 
 [ -f /etc/nut/webauth.json ] || python3 /usr/local/bin/nut-login.py --setpass
 chown root:www-data /etc/nut/webauth.json; chmod 640 /etc/nut/webauth.json
+cat > /etc/systemd/system/nut-metrics.service <<'METRICS_UNIT'
+[Unit]
+Description=NUT server-side metrics collector
+After=network.target nut-server.service
+Wants=nut-server.service
+
+[Service]
+Type=simple
+User=nut
+Group=www-data
+EnvironmentFile=-/etc/nut/metrics.conf
+ExecStart=/usr/bin/python3 /usr/local/bin/nut-metrics.py
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/nut-history
+
+[Install]
+WantedBy=multi-user.target
+METRICS_UNIT
 cat > /etc/systemd/system/nut-login.service <<'UNIT'
 [Unit]
 Description=NUT web login
 After=network.target
 [Service]
 User=www-data
+EnvironmentFile=-/etc/nut/metrics.conf
 ExecStart=/usr/bin/python3 /usr/local/bin/nut-login.py
 Restart=on-failure
 [Install]
 WantedBy=multi-user.target
 UNIT
 systemctl daemon-reload
-systemctl enable nut-login fcgiwrap.socket
+systemctl enable nut-login nut-metrics fcgiwrap.socket
 systemctl start fcgiwrap.socket
+systemctl restart nut-metrics
 systemctl restart nut-login
 
 N=/etc/nginx/sites-available/nut
@@ -842,4 +1860,4 @@ trap - ERR
 echo "Готово: NUT Web Dashboard $VERSION. Копии старых файлов: $BK"
 echo "Проверка: sudo bash install-nut.sh check"
 echo "Страница: https://IP_СЕРВЕРА:$PORT"
-echo "Вручную: nut.conf, ups.conf, hosts.conf, upsd.users, MONITOR в upsmon.conf, telegram.conf"
+echo "Вручную: nut.conf, ups.conf, hosts.conf, upsd.users, MONITOR в upsmon.conf, telegram.conf, metrics.conf"
