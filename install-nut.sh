@@ -3,7 +3,7 @@
 set -euo pipefail
 [ "$EUID" -eq 0 ] || { echo "Запустите через sudo"; exit 1; }
 
-VERSION="0.9.4"
+VERSION="0.10.0"
 VERSION_FILE=/etc/nut/web-dashboard-version
 
 usage() {
@@ -1193,6 +1193,55 @@ function setupMaintenance(){
 }
 var journalReload=setupJournal();
 setupMaintenance();
+function setupUps(){
+  var box=document.createElement('section');box.className='panel';
+  var field=function(n,label,type){return '<label style="display:block;font-size:13px">'+label+'<input name="'+n+'" type="'+(type||'text')+'" autocomplete="'+(type?'new-password':'off')+'" style="display:block;width:100%;margin-top:4px;padding:10px;border-radius:8px;border:1px solid #1d3b52;background:#07131f;color:#eaf6ff"></label>'};
+  box.innerHTML='<details><summary style="cursor:pointer;font-size:20px">Добавить ИБП</summary>'+
+    '<p class="maintenance-note">Только удалённые серверы NUT, подготовленные командой <code>install-nut.sh node</code>.</p>'+
+    '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px">'+
+    field('host','Адрес сервера')+field('name','Имя ИБП')+field('title','Название в панели')+field('user','Пользователь NUT')+
+    field('password','Пароль NUT','password')+field('admin_password','Ваш пароль от панели','password')+'</div>'+
+    '<div class="maintenance-actions"><button type="button" class="maintenance-button" data-a="test">Проверить связь</button><button type="button" class="maintenance-button" data-a="add">Добавить</button></div>'+
+    '<div class="maintenance-status" role="status"></div><div class="ups-list"></div></details>';
+  document.querySelector('main').insertBefore(box,document.getElementById('maintenance'));
+  var status=box.querySelector('.maintenance-status'),list=box.querySelector('.ups-list');
+  var input=function(n){return box.querySelector('[name="'+n+'"]')};
+  input('user').value='monuser';
+  function send(data){
+    return fetch('/nut-maintenance',{cache:'no-store'}).then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json()}).then(function(p){
+      return fetch('/nut-ups',{method:'POST',headers:{'X-NUT-CSRF':p.csrf,'Content-Type':'application/json'},body:JSON.stringify(data)});
+    }).then(function(r){return r.json().then(function(p){if(!r.ok)throw new Error(p.error||'HTTP '+r.status);return p})});
+  }
+  function show(text,kind){status.textContent=text;status.className='maintenance-status '+kind}
+  function run(data){
+    show('Выполняю…','');
+    send(data).then(function(p){
+      show(p.message,'success');
+      if(data.action!=='test')setTimeout(function(){location.reload()},1500);
+    }).catch(function(e){show(e.message,'error')});
+  }
+  box.querySelectorAll('[data-a]').forEach(function(b){b.addEventListener('click',function(){
+    var data={action:b.dataset.a};
+    ['host','name','title','user','password','admin_password'].forEach(function(n){data[n]=input(n).value.trim()});
+    run(data);
+  })});
+  box.querySelector('details').addEventListener('toggle',function(){
+    if(!this.open)return;
+    send({action:'list'}).then(function(p){
+      list.textContent='';
+      p.items.forEach(function(t){
+        var row=document.createElement('p'),b=document.createElement('button');
+        row.textContent=t+' ';b.type='button';b.className='maintenance-button';b.textContent='Удалить';
+        b.addEventListener('click',function(){
+          if(!input('admin_password').value){show('Введите пароль от панели','error');return}
+          if(window.confirm('Удалить '+t+' из мониторинга?'))run({action:'remove',name:t.split('@')[0],host:t.split('@')[1],admin_password:input('admin_password').value});
+        });
+        row.appendChild(b);list.appendChild(row);
+      });
+    }).catch(function(e){show(e.message,'error')});
+  });
+}
+setupUps();
 function refreshAll(){
   refreshCurrent();
   document.querySelectorAll('.ups[data-ups]').forEach(function(u){if(u.historyReload)u.historyReload()});
@@ -2788,6 +2837,8 @@ p{color:#ff5d6c;text-align:center;margin:14px 0 0}
 <label>Пароль<input name="password" type="password" autocomplete="current-password" required></label>
 <button>Войти</button>ERR</form></html>"""
 
+UPS_LOCK = __import__("threading").Lock()
+
 class H(BaseHTTPRequestHandler):
     def send(self, code, body="", headers=(), content_type="text/html; charset=utf-8"):
         data = body if isinstance(body, bytes) else body.encode()
@@ -2974,7 +3025,55 @@ class H(BaseHTTPRequestHandler):
         else:
             self.send(200, PAGE.replace("ERR", ""))
 
+    def manage_ups(self):
+        def reply(code, payload):
+            self.send(code, json.dumps(payload, ensure_ascii=False), content_type="application/json; charset=utf-8")
+        if not self.maintenance_authorized():
+            return reply(403, {"error": "Недействительный CSRF-токен"})
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+            if not 0 < size <= 4096:
+                raise ValueError
+            request = json.loads(self.rfile.read(size))
+            action = request.get("action")
+        except (ValueError, AttributeError):
+            return reply(400, {"error": "Некорректный запрос"})
+        ip = self.headers.get("X-Real-IP", self.client_address[0]).strip()[:100]
+        admin = str(request.pop("admin_password", ""))
+        if action in ("add", "remove"):
+            if login_throttled(ip):
+                return reply(429, {"error": "Слишком много попыток, повторите позже"})
+            if not hmac.compare_digest(digest(admin, C["salt"]), C["hash"]):
+                record_login_failure(ip)
+                time.sleep(2)
+                return reply(403, {"error": "Неверный пароль администратора"})
+            clear_login_failures(ip)
+        request["ip"] = ip
+        work = "/var/lib/nut-maintenance"
+        with UPS_LOCK:
+            try:
+                fd, temporary = tempfile.mkstemp(dir=work, prefix=".ups-request-")
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    json.dump(request, handle)
+                os.replace(temporary, os.path.join(work, "ups-request.json"))
+                try:
+                    os.unlink(os.path.join(work, "ups-result.json"))
+                except FileNotFoundError:
+                    pass
+                subprocess.run(["sudo", "-n", "/usr/bin/systemd-run", "--unit=nut-web-ups",
+                                "--service-type=oneshot", "--collect", "--wait",
+                                "/usr/local/sbin/nut-web-maintenance.py", "ups"],
+                               capture_output=True, timeout=45, check=True)
+                with open(os.path.join(work, "ups-result.json"), encoding="utf-8") as handle:
+                    result = json.load(handle)
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                print(f"Управление ИБП не выполнено: {exc}", file=sys.stderr, flush=True)
+                return reply(500, {"error": "Операция не выполнена"})
+        reply(200 if result.get("ok") else 400, result)
+
     def do_POST(self):
+        if self.path == "/nut-ups":
+            return self.manage_ups()
         if self.path == "/nut-backup":
             return self.backup_archive()
         if self.path == "/nut-restore":
@@ -3020,7 +3119,9 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
+import shlex
 import shutil
 import subprocess
 import sys
@@ -3190,7 +3291,140 @@ def restore_signed_backup():
         shutil.rmtree(temporary, ignore_errors=True)
 
 
+HOSTS = Path("/etc/nut/hosts.conf")
+UPSMON = Path("/etc/nut/upsmon.conf")
+UPS_BACKUPS = Path("/root/nut-ups-backup")
+UPS_REQUEST = WORK / "ups-request.json"
+UPS_RESULT = WORK / "ups-result.json"
+
+
+def monitored(path):
+    out = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        try:
+            fields = shlex.split(line, comments=True)
+        except ValueError:
+            continue
+        if len(fields) >= 2 and fields[0] == "MONITOR":
+            out.append((fields[1], fields[2] if len(fields) > 2 else ""))
+    return out
+
+
+def is_remote(target):
+    host = target.partition("@")[2].split(":")[0]
+    return bool(host) and host != "localhost" and not host.startswith("127.")
+
+
+def check_field(value, pattern, label):
+    if not isinstance(value, str) or not re.fullmatch(pattern, value):
+        raise ValueError("Некорректное поле: " + label)
+    return value
+
+
+def replace_file(path, text):
+    info = path.stat()
+    fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=".nut-")
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(text)
+    os.chown(temporary, info.st_uid, info.st_gid)
+    os.chmod(temporary, info.st_mode & 0o777)
+    os.replace(temporary, path)
+
+
+def restart_monitor():
+    subprocess.run(["systemctl", "restart", "nut-monitor"], check=True, timeout=20)
+    time.sleep(2)
+    subprocess.run(["systemctl", "is-active", "--quiet", "nut-monitor"], check=True, timeout=5)
+
+
+def apply_change(changes):
+    UPS_BACKUPS.mkdir(mode=0o700, exist_ok=True)
+    saved = Path(tempfile.mkdtemp(prefix=time.strftime("%Y%m%d-%H%M%S-"), dir=UPS_BACKUPS))
+    old = {path: path.read_text(encoding="utf-8") for path in changes}
+    for path in changes:
+        shutil.copy2(path, saved / path.name)
+    try:
+        for path, text in changes.items():
+            replace_file(path, text)
+        restart_monitor()
+    except (OSError, subprocess.SubprocessError) as exc:
+        for path, text in old.items():
+            replace_file(path, text)
+        subprocess.run(["systemctl", "restart", "nut-monitor"], check=False, timeout=20)
+        raise ValueError("nut-monitor не запустился, изменения отменены") from exc
+
+
+def ups_action(request):
+    action = request.get("action")
+    if action == "list":
+        return {"items": [t for t, _ in monitored(HOSTS) if is_remote(t)]}
+    if action not in ("test", "add", "remove"):
+        raise ValueError("Неизвестное действие")
+    name = check_field(request.get("name"), r"[A-Za-z0-9_-]{1,32}", "имя ИБП")
+    host = check_field(request.get("host"), r"[A-Za-z0-9][A-Za-z0-9.-]{0,252}", "адрес")
+    target = f"{name}@{host}"
+    if not is_remote(target):
+        raise ValueError("Через панель управляются только удалённые ИБП")
+    known = [t for path in (HOSTS, UPSMON) for t, _ in monitored(path)]
+    if action == "remove":
+        if target not in known:
+            raise ValueError("Такого ИБП нет")
+        changes = {}
+        for path in (HOSTS, UPSMON):
+            keep = []
+            for line in path.read_text(encoding="utf-8").splitlines(True):
+                fields = line.split()
+                if not (len(fields) >= 2 and fields[0] == "MONITOR" and fields[1].strip('"') == target):
+                    keep.append(line)
+            changes[path] = "".join(keep)
+        apply_change(changes)
+        return {"message": "Удалён " + target}
+    probe = subprocess.run(["upsc", target, "ups.status"], capture_output=True, text=True, timeout=10)
+    if probe.returncode:
+        raise ValueError("Нет связи с " + target)
+    if action == "test":
+        return {"message": "Связь есть, статус: " + probe.stdout.strip()[:40]}
+    if target in known:
+        raise ValueError("Этот ИБП уже добавлен")
+    title = check_field(request.get("title"), r'[^"\\#\x00-\x1f\x7f\x85\u2028\u2029]{1,60}', "название")
+    user = check_field(request.get("user"), r"[A-Za-z0-9._-]{1,32}", "пользователь NUT")
+    password = check_field(request.get("password"), r"[A-Za-z0-9._-]{1,128}", "пароль NUT")
+    changes = {}
+    for path, line in ((HOSTS, f'MONITOR {target} "{title}"'),
+                       (UPSMON, f"MONITOR {target} 0 {user} {password} secondary")):
+        text = path.read_text(encoding="utf-8")
+        changes[path] = text + ("" if text.endswith("\n") or not text else "\n") + line + "\n"
+    apply_change(changes)
+    return {"message": "Добавлен " + target}
+
+
+def run_ups_request():
+    try:
+        fd = os.open(UPS_REQUEST, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd, encoding="utf-8") as handle:
+            request = json.loads(handle.read(4096))
+        UPS_REQUEST.unlink()
+        result = {"ok": True, **ups_action(request)}
+        if request.get("action") in ("add", "remove"):
+            print(time.strftime("%F %T"), "UPS", request["action"], request.get("name"), request.get("host"),
+                  "from", request.get("ip"), flush=True)
+    except ValueError as exc:
+        result = {"ok": False, "error": str(exc)}
+    except (OSError, subprocess.SubprocessError, AttributeError):
+        result = {"ok": False, "error": "Операция не выполнена, см. journalctl -u nut-web-ups"}
+    fd, temporary = tempfile.mkstemp(dir=WORK, prefix=".ups-")
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        json.dump(result, handle, ensure_ascii=False)
+    os.chmod(temporary, 0o640)
+    os.replace(temporary, UPS_RESULT)
+
+
 def main():
+    if os.geteuid() == 0 and sys.argv[1:] == ["ups"]:
+        with open(WORK / ".lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            run_ups_request()
+        return
     if os.geteuid() != 0 or len(sys.argv) != 2 or sys.argv[1] not in ("backup", "restore"):
         raise SystemExit("Запуск только root: backup или restore")
     action = sys.argv[1]
@@ -3221,7 +3455,7 @@ install -m 755 "$0" /usr/local/sbin/nut-dashboard-installer
 chmod 755 /usr/local/sbin/nut-web-maintenance.py
 install -d -o root -g www-data -m 2770 /var/lib/nut-maintenance
 cat > /etc/sudoers.d/nut-web-maintenance <<'SUDOERS'
-www-data ALL=(root) NOPASSWD: /usr/bin/systemd-run --unit=nut-web-backup --service-type=oneshot --collect --wait /usr/local/sbin/nut-web-maintenance.py backup, /usr/bin/systemd-run --unit=nut-web-restore --service-type=oneshot --collect --no-block /usr/local/sbin/nut-web-maintenance.py restore
+www-data ALL=(root) NOPASSWD: /usr/bin/systemd-run --unit=nut-web-backup --service-type=oneshot --collect --wait /usr/local/sbin/nut-web-maintenance.py backup, /usr/bin/systemd-run --unit=nut-web-ups --service-type=oneshot --collect --wait /usr/local/sbin/nut-web-maintenance.py ups, /usr/bin/systemd-run --unit=nut-web-restore --service-type=oneshot --collect --no-block /usr/local/sbin/nut-web-maintenance.py restore
 SUDOERS
 chmod 440 /etc/sudoers.d/nut-web-maintenance
 visudo -cf /etc/sudoers.d/nut-web-maintenance
@@ -3418,6 +3652,7 @@ fi
 cat > /etc/nginx/nut-maintenance-locations.conf <<'NGX_MAINTENANCE'
 location = /nut-maintenance { proxy_pass http://127.0.0.1:8099; }
 location = /nut-backup { proxy_pass http://127.0.0.1:8099; proxy_read_timeout 180s; }
+location = /nut-ups { proxy_pass http://127.0.0.1:8099; proxy_set_header X-Real-IP $remote_addr; proxy_read_timeout 60s; }
 location = /nut-restore {
     client_max_body_size 128m;
     proxy_request_buffering off;
