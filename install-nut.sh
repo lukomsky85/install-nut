@@ -3,7 +3,7 @@
 set -euo pipefail
 [ "$EUID" -eq 0 ] || { echo "Запустите через sudo"; exit 1; }
 
-VERSION="0.12.0"
+VERSION="0.12.1"
 VERSION_FILE=/etc/nut/web-dashboard-version
 
 usage() {
@@ -1293,7 +1293,7 @@ function setupLayout(){
     '.grid-ux{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(360px,100%),1fr));gap:16px;margin-bottom:24px}.grid-ux .ups{margin:0}.summary-item{cursor:pointer}';
   document.head.appendChild(style);
   var bar=document.createElement('nav');bar.className='bar-ux';
-  bar.innerHTML='<button type="button" data-tab="home">Обзор</button><button type="button" data-tab="log">Журнал</button><button type="button" data-tab="admin">Управление</button><button type="button" data-tab="telegram">Telegram</button><button type="button" data-tab="about">О проекте</button>'+
+  bar.innerHTML='<button type="button" data-tab="home">Обзор</button><button type="button" data-tab="log">Журнал</button><button type="button" data-tab="admin">Управление</button><button type="button" data-tab="telegram">Уведомления</button><button type="button" data-tab="about">О проекте</button>'+
     '<input type="search" placeholder="Поиск ИБП" aria-label="Поиск ИБП"><select aria-label="Фильтр"><option value="">Все состояния</option><option value="online">Онлайн</option><option value="onbattery">От батареи</option><option value="attention">Требуют внимания</option></select>';
   main.insertBefore(bar,main.querySelector('.fleet-summary'));
   var grid=document.createElement('div');grid.className='grid-ux';
@@ -1330,7 +1330,7 @@ function setupExtra(){
   var css='display:block;width:100%;max-width:520px;margin:4px 0 12px;padding:10px;border-radius:8px;border:1px solid #1d3b52;background:#07131f;color:#eaf6ff';
   function panel(own,html){var s=document.createElement('section');s.className='panel';s.dataset.own=own;s.innerHTML=html;main.insertBefore(s,footer);return s}
   var field=function(n,label,type){return '<label>'+label+'<input name="'+n+'" type="'+type+'" autocomplete="new-password" style="'+css+'"></label>'};
-  var tg=panel('telegram','<h2 style="font-weight:400;margin-bottom:12px">Настройки Telegram</h2>'+
+  var tg=panel('telegram','<h2 style="font-weight:400;margin-bottom:12px">Уведомления в Telegram</h2>'+
     field('token','Токен бота','password')+field('chat_id','Chat ID','text')+field('proxy','Прокси (socks5h:// или http://)','password')+
     '<label><input type="checkbox" name="no_proxy"> Убрать прокси</label><br><br>'+field('admin_password','Ваш пароль от панели','password')+
     '<div class="maintenance-actions"><button type="button" class="maintenance-button" data-a="tg_save">Сохранить</button><button type="button" class="maintenance-button" data-a="tg_test">Отправить тест</button></div>'+
