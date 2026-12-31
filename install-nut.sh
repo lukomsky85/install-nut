@@ -3,7 +3,7 @@
 set -euo pipefail
 [ "$EUID" -eq 0 ] || { echo "Запустите через sudo"; exit 1; }
 
-VERSION="0.9.0"
+VERSION="0.9.1"
 VERSION_FILE=/etc/nut/web-dashboard-version
 
 usage() {
@@ -1147,11 +1147,12 @@ function setupMaintenance(){
   function busy(value){backup.disabled=value;restore.disabled=value}
   function show(text,kind){status.textContent=text;status.className='maintenance-status '+(kind||'')}
   function token(){return fetch('/nut-maintenance',{cache:'no-store'}).then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json()}).then(function(p){return p.csrf})}
-  function error(err){console.error(err);show('Операция не выполнена. Проверьте журнал nut-login и состояние служб.','error');busy(false)}
+  function responseError(r){return r.json().then(function(p){throw new Error(p&&p.error?p.error:'HTTP '+r.status)},function(){throw new Error('HTTP '+r.status)})}
+  function error(err){console.error(err);show((err&&err.message?err.message:'Операция не выполнена')+'. Проверьте журнал nut-login и состояние служб.','error');busy(false)}
   backup.addEventListener('click',function(){
     busy(true);show('Создаю согласованный архив…');
     token().then(function(csrf){return fetch('/nut-backup',{method:'POST',headers:{'X-NUT-CSRF':csrf}})}).then(function(r){
-      if(!r.ok)throw new Error('HTTP '+r.status);
+      if(!r.ok)return responseError(r);
       var disposition=r.headers.get('Content-Disposition')||'',match=disposition.match(/filename="([^"]+)"/);
       return r.blob().then(function(blob){return {blob:blob,name:match?match[1]:'nut-backup.nutbackup'}});
     }).then(function(result){
@@ -1165,7 +1166,7 @@ function setupMaintenance(){
     if(!window.confirm('Восстановить конфигурацию и историю из «'+selected.name+'»? Текущее состояние будет сохранено в pre-restore-копии, а службы перезапущены.')){file.value='';return}
     busy(true);show('Загружаю и проверяю архив…');
     token().then(function(csrf){return fetch('/nut-restore',{method:'POST',headers:{'X-NUT-CSRF':csrf,'Content-Type':'application/octet-stream'},body:selected})}).then(function(r){
-      if(!r.ok)throw new Error('HTTP '+r.status);return r.json();
+      if(!r.ok)return responseError(r);return r.json();
     }).then(function(){
       var attempts=0;show('Восстановление запущено. Панель временно может быть недоступна…');
       function poll(){
@@ -1721,11 +1722,12 @@ function setupMaintenance(){
   function busy(value){backup.disabled=value;restore.disabled=value}
   function show(text,kind){status.textContent=text;status.className='maintenance-status '+(kind||'')}
   function token(){return fetch('/nut-maintenance',{cache:'no-store'}).then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json()}).then(function(p){return p.csrf})}
-  function error(err){console.error(err);show('Операция не выполнена. Проверьте журнал nut-login и состояние служб.','error');busy(false)}
+  function responseError(r){return r.json().then(function(p){throw new Error(p&&p.error?p.error:'HTTP '+r.status)},function(){throw new Error('HTTP '+r.status)})}
+  function error(err){console.error(err);show((err&&err.message?err.message:'Операция не выполнена')+'. Проверьте журнал nut-login и состояние служб.','error');busy(false)}
   backup.addEventListener('click',function(){
     busy(true);show('Создаю согласованный архив…');
     token().then(function(csrf){return fetch('/nut-backup',{method:'POST',headers:{'X-NUT-CSRF':csrf}})}).then(function(r){
-      if(!r.ok)throw new Error('HTTP '+r.status);
+      if(!r.ok)return responseError(r);
       var disposition=r.headers.get('Content-Disposition')||'',match=disposition.match(/filename="([^"]+)"/);
       return r.blob().then(function(blob){return {blob:blob,name:match?match[1]:'nut-backup.nutbackup'}});
     }).then(function(result){
@@ -1739,7 +1741,7 @@ function setupMaintenance(){
     if(!window.confirm('Восстановить конфигурацию и историю из «'+selected.name+'»? Текущее состояние будет сохранено в pre-restore-копии, а службы перезапущены.')){file.value='';return}
     busy(true);show('Загружаю и проверяю архив…');
     token().then(function(csrf){return fetch('/nut-restore',{method:'POST',headers:{'X-NUT-CSRF':csrf,'Content-Type':'application/octet-stream'},body:selected})}).then(function(r){
-      if(!r.ok)throw new Error('HTTP '+r.status);return r.json();
+      if(!r.ok)return responseError(r);return r.json();
     }).then(function(){
       var attempts=0;show('Восстановление запущено. Панель временно может быть недоступна…');
       function poll(){
@@ -2830,8 +2832,11 @@ class H(BaseHTTPRequestHandler):
         if not self.maintenance_authorized():
             return self.send(403, json.dumps({"error": "Недействительный CSRF-токен"}), content_type="application/json; charset=utf-8")
         try:
+            # Отдельная служба: root-helper не наследует ProtectSystem от nut-login.
             result = subprocess.run(
-                ["sudo", "-n", "/usr/local/sbin/nut-web-maintenance.py", "backup"],
+                ["sudo", "-n", "/usr/bin/systemd-run", "--unit=nut-web-backup",
+                 "--service-type=oneshot", "--collect", "--wait",
+                 "/usr/local/sbin/nut-web-maintenance.py", "backup"],
                 capture_output=True, text=True, timeout=180,
             )
             if result.returncode:
@@ -3208,7 +3213,7 @@ install -m 755 "$0" /usr/local/sbin/nut-dashboard-installer
 chmod 755 /usr/local/sbin/nut-web-maintenance.py
 install -d -o root -g www-data -m 2770 /var/lib/nut-maintenance
 cat > /etc/sudoers.d/nut-web-maintenance <<'SUDOERS'
-www-data ALL=(root) NOPASSWD: /usr/local/sbin/nut-web-maintenance.py backup, /usr/bin/systemd-run --unit=nut-web-restore --service-type=oneshot --collect /usr/local/sbin/nut-web-maintenance.py restore
+www-data ALL=(root) NOPASSWD: /usr/bin/systemd-run --unit=nut-web-backup --service-type=oneshot --collect --wait /usr/local/sbin/nut-web-maintenance.py backup, /usr/bin/systemd-run --unit=nut-web-restore --service-type=oneshot --collect /usr/local/sbin/nut-web-maintenance.py restore
 SUDOERS
 chmod 440 /etc/sudoers.d/nut-web-maintenance
 visudo -cf /etc/sudoers.d/nut-web-maintenance

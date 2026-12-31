@@ -227,8 +227,8 @@ sudo -u nut /usr/local/bin/nut-telegram.sh "Проверка"
 Диагностика веб-операций:
 
 ```bash
-sudo systemctl status nut-web-restore
-sudo journalctl -u nut-web-restore
+sudo systemctl status nut-web-backup nut-web-restore
+sudo journalctl -u nut-login -u nut-web-backup -u nut-web-restore --since '15 min ago'
 sudo cat /var/log/nut-web-maintenance.log
 ```
 
@@ -311,7 +311,7 @@ sudo bash install-nut.sh restore /root/nut-before-upgrade
 
 - Веб-интерфейс работает по HTTPS с самоподписанным сертификатом, поэтому браузер покажет предупреждение. Включить на уже установленном сервере: `sudo bash install-nut.sh ssl`.
 - Сессионная cookie имеет `HttpOnly`, `SameSite=Strict` и `Secure`. Приложение ограничивает вход только после пяти неудачных попыток за 10 минут на IP и возвращает 429 с `Retry-After`; успешный вход сбрасывает счётчик. GET-запросы, обновления страницы и показания не участвуют в ограничении. Nginx передаёт реальный IP через `X-Real-IP`, а прежний `limit_req` при обновлении удаляется. Также добавляются CSP, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff` и `Referrer-Policy: no-referrer`.
-- Веб-операции обслуживания требуют действующую сессию и отдельный HMAC CSRF-токен. `www-data` получает через sudoers только две фиксированные команды: создание архива и запуск restore через `systemd-run`; произвольные аргументы root-командам передать нельзя. Конфигурация sudoers проверяется через `visudo -cf`.
+- Веб-операции обслуживания требуют действующую сессию и отдельный HMAC CSRF-токен. `www-data` получает через sudoers только две фиксированные команды `systemd-run`: создание архива и запуск restore в отдельных root-службах; произвольные аргументы передать нельзя. Конфигурация sudoers проверяется через `visudo -cf`.
 - Службы панели изолированы средствами systemd: ограничены capabilities, доступ к устройствам, файловая система, сетевые адресные семейства и запись вне рабочих каталогов. Для `nut-login` намеренно сохранена возможность выполнять только разрешённые sudo-команды backup/restore.
 - Обмен между серверами NUT (порт 3493) этим не шифруется. Для него используйте VPN, например WireGuard.
 - Не добавляйте в репозиторий `telegram.conf`, `webauth.json`, `upsd.users`, `upsmon.conf` с паролями, базы `events.db`, `metrics.db` и `notifications.db`, а также WAL/SHM-файлы.
