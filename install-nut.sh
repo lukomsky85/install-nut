@@ -3,7 +3,7 @@
 set -euo pipefail
 [ "$EUID" -eq 0 ] || { echo "Запустите через sudo"; exit 1; }
 
-VERSION="0.11.2"
+VERSION="0.12.0"
 VERSION_FILE=/etc/nut/web-dashboard-version
 
 usage() {
@@ -1293,7 +1293,7 @@ function setupLayout(){
     '.grid-ux{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(360px,100%),1fr));gap:16px;margin-bottom:24px}.grid-ux .ups{margin:0}.summary-item{cursor:pointer}';
   document.head.appendChild(style);
   var bar=document.createElement('nav');bar.className='bar-ux';
-  bar.innerHTML='<button type="button" data-tab="home">Обзор</button><button type="button" data-tab="log">Журнал</button><button type="button" data-tab="admin">Управление</button>'+
+  bar.innerHTML='<button type="button" data-tab="home">Обзор</button><button type="button" data-tab="log">Журнал</button><button type="button" data-tab="admin">Управление</button><button type="button" data-tab="telegram">Telegram</button><button type="button" data-tab="about">О проекте</button>'+
     '<input type="search" placeholder="Поиск ИБП" aria-label="Поиск ИБП"><select aria-label="Фильтр"><option value="">Все состояния</option><option value="online">Онлайн</option><option value="onbattery">От батареи</option><option value="attention">Требуют внимания</option></select>';
   main.insertBefore(bar,main.querySelector('.fleet-summary'));
   var grid=document.createElement('div');grid.className='grid-ux';
@@ -1304,7 +1304,7 @@ function setupLayout(){
   function apply(){
     [].forEach.call(main.children,function(c){
       if(c===bar||c.tagName==='HEADER'||c.tagName==='FOOTER'||c.tagName==='SCRIPT'||c.classList.contains('fleet-summary'))return;
-      var own=c.classList.contains('journal-panel')?'log':(c.id==='maintenance'||(c.classList.contains('panel')&&!c.classList.contains('nodes-panel')))?'admin':'home';
+      var own=c.dataset.own?c.dataset.own:c.classList.contains('journal-panel')?'log':(c.id==='maintenance'||(c.classList.contains('panel')&&!c.classList.contains('nodes-panel')))?'admin':'home';
       c.hidden=own!==tab;
     });
     bar.querySelectorAll('[data-tab]').forEach(function(b){b.setAttribute('aria-pressed',b.dataset.tab===tab)});
@@ -1325,7 +1325,40 @@ function setupLayout(){
   apply();setInterval(apply,1000);
 }
 setupUps();
+function setupExtra(){
+  var main=document.querySelector('main'),footer=document.querySelector('footer');
+  var css='display:block;width:100%;max-width:520px;margin:4px 0 12px;padding:10px;border-radius:8px;border:1px solid #1d3b52;background:#07131f;color:#eaf6ff';
+  function panel(own,html){var s=document.createElement('section');s.className='panel';s.dataset.own=own;s.innerHTML=html;main.insertBefore(s,footer);return s}
+  var field=function(n,label,type){return '<label>'+label+'<input name="'+n+'" type="'+type+'" autocomplete="new-password" style="'+css+'"></label>'};
+  var tg=panel('telegram','<h2 style="font-weight:400;margin-bottom:12px">Настройки Telegram</h2>'+
+    field('token','Токен бота','password')+field('chat_id','Chat ID','text')+field('proxy','Прокси (socks5h:// или http://)','password')+
+    '<label><input type="checkbox" name="no_proxy"> Убрать прокси</label><br><br>'+field('admin_password','Ваш пароль от панели','password')+
+    '<div class="maintenance-actions"><button type="button" class="maintenance-button" data-a="tg_save">Сохранить</button><button type="button" class="maintenance-button" data-a="tg_test">Отправить тест</button></div>'+
+    '<div class="maintenance-status" role="status"></div>');
+  panel('about','<h2 style="font-weight:400">О проекте</h2><p style="margin:12px 0">Веб-мониторинг ИБП на базе Network UPS Tools: несколько серверов, уведомления в Telegram, история отключений и резервное копирование.</p>'+
+    '<p>Версия панели: __VERSION__</p><p style="margin-top:8px"><a href="https://github.com/lukomsky85/install-nut" target="_blank" rel="noopener" style="color:#3df5b0">Репозиторий на GitHub</a></p>');
+  var status=tg.querySelector('.maintenance-status'),input=function(n){return tg.querySelector('[name="'+n+'"]')};
+  function send(data){
+    return fetch('/nut-maintenance',{cache:'no-store'}).then(function(r){return r.json()}).then(function(p){
+      return fetch('/nut-ups',{method:'POST',headers:{'X-NUT-CSRF':p.csrf,'Content-Type':'application/json'},body:JSON.stringify(data)});
+    }).then(function(r){return r.json().then(function(p){if(!r.ok)throw new Error(p.error||'HTTP '+r.status);return p})});
+  }
+  function load(){send({action:'tg_get'}).then(function(p){
+    input('chat_id').value=p.chat_id||'';
+    input('token').placeholder=p.token_set?'задан, оставьте пустым, чтобы не менять':'не задан';
+    input('proxy').placeholder=p.proxy_set?'задан, оставьте пустым, чтобы не менять':'без прокси';
+  }).catch(function(e){status.textContent=e.message})}
+  tg.querySelectorAll('[data-a]').forEach(function(b){b.addEventListener('click',function(){
+    var data={action:b.dataset.a,no_proxy:input('no_proxy').checked};
+    ['token','chat_id','proxy','admin_password'].forEach(function(n){data[n]=input(n).value.trim()});
+    status.textContent='Выполняю…';status.className='maintenance-status';
+    send(data).then(function(p){status.textContent=p.message;status.className='maintenance-status success';input('token').value=input('proxy').value='';load()})
+      .catch(function(e){status.textContent=e.message;status.className='maintenance-status error'});
+  })});
+  load();
+}
 setupLocal();
+setupExtra();
 setupLayout();
 function refreshAll(){
   refreshCurrent();
@@ -1350,6 +1383,7 @@ setInterval(function(){if(!document.hidden&&journalReload)journalReload()},30000
 </body>
 </html>
 HTML_MAIN
+sed -i "s/__VERSION__/$VERSION/" /etc/nut/upsstats.html
 cat > /etc/nut/upsstats-single.html <<'HTML_ONE'
 <!-- upsstats: шаблон "энергоячейка". Внимание: в CSS/JS нельзя использовать символ "собака" -->
 @TEMPC@
@@ -3126,7 +3160,7 @@ class H(BaseHTTPRequestHandler):
             return reply(400, {"error": "Некорректный запрос"})
         ip = self.headers.get("X-Real-IP", self.client_address[0]).strip()[:100]
         admin = str(request.pop("admin_password", ""))
-        if action in ("add", "remove", "add_local", "remove_local"):
+        if action in ("add", "remove", "add_local", "remove_local", "tg_save", "tg_test"):
             if login_throttled(ip):
                 return reply(429, {"error": "Слишком много попыток, повторите позже"})
             if not hmac.compare_digest(digest(admin, C["salt"]), C["hash"]):
@@ -3541,8 +3575,49 @@ def apply_change(changes, restart=None, undo=None):
         raise ValueError("Службы NUT не запустились, изменения отменены") from exc
 
 
+TGCONF = Path("/etc/nut/telegram.conf")
+TG_RULES = {"TOKEN": (r"[0-9]{5,20}:[A-Za-z0-9_-]{20,100}", "токен"),
+            "CHAT_ID": (r"-?[0-9]{1,20}|@[A-Za-z0-9_]{5,32}", "chat_id"),
+            "PROXY": (r"(socks5h|socks5|http|https)://[A-Za-z0-9._~%+=:@-]{3,200}", "прокси")}
+
+
+def telegram_action(request):
+    action = request.get("action")
+    text = TGCONF.read_text(encoding="utf-8")
+    if action == "tg_get":
+        current = {}
+        for line in text.splitlines():
+            try:
+                fields = shlex.split(line, comments=True)
+            except ValueError:
+                continue
+            if fields and "=" in fields[0]:
+                key, value = fields[0].split("=", 1)
+                current[key] = value
+        # Токен и пароль прокси в браузер не передаются.
+        return {"token_set": bool(current.get("TOKEN")), "proxy_set": bool(current.get("PROXY")),
+                "chat_id": current.get("CHAT_ID", "")}
+    if action == "tg_test":
+        if subprocess.run(["/usr/local/bin/nut-telegram.sh", "Проверка из панели"],
+                          capture_output=True, timeout=60).returncode:
+            raise ValueError("Сообщение не отправлено, смотрите Журнал → Telegram")
+        return {"message": "Тестовое сообщение отправлено"}
+    changes = {}
+    for key, field in (("TOKEN", "token"), ("CHAT_ID", "chat_id"), ("PROXY", "proxy")):
+        if request.get(field):
+            changes[key] = check_field(request[field], *TG_RULES[key])
+    if request.get("no_proxy"):
+        changes["PROXY"] = ""
+    lines = [l for l in text.splitlines() if l.split("=")[0].replace("export ", "").strip() not in changes]
+    lines += [f'{key}="{value}"' for key, value in changes.items()]
+    replace_file(TGCONF, "\n".join(lines) + "\n")
+    return {"message": "Настройки сохранены"}
+
+
 def ups_action(request):
     action = request.get("action")
+    if action in ("tg_get", "tg_save", "tg_test"):
+        return telegram_action(request)
     if action in ("scan", "add_local", "remove_local"):
         return local_action(request)
     if action == "list":
@@ -3594,7 +3669,7 @@ def run_ups_request():
             request = json.loads(handle.read(4096))
         UPS_REQUEST.unlink()
         result = {"ok": True, **ups_action(request)}
-        if request.get("action") in ("add", "remove", "add_local", "remove_local"):
+        if request.get("action") in ("add", "remove", "add_local", "remove_local", "tg_save"):
             print(time.strftime("%F %T"), "UPS", request["action"], request.get("name"), request.get("host"),
                   "from", request.get("ip"), flush=True)
     except ValueError as exc:
