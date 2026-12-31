@@ -3,7 +3,7 @@
 set -euo pipefail
 [ "$EUID" -eq 0 ] || { echo "Запустите через sudo"; exit 1; }
 
-VERSION="0.11.0"
+VERSION="0.11.1"
 VERSION_FILE=/etc/nut/web-dashboard-version
 
 usage() {
@@ -762,7 +762,11 @@ footer a{color:var(--muted)}
 .maintenance-button.restore{border-color:#80652d}
 .maintenance-status{min-height:20px;margin-top:12px;color:var(--muted);font-size:13px;overflow-wrap:anywhere}
 .maintenance-status.error{color:#ff5d6c}.maintenance-status.success{color:#3df5b0}
-@media(max-width:600px){
+
+.freshness{margin-top:18px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;color:var(--muted);background:#0a1b2a}
+.ups.is-stale .stats,.ups.is-stale .ring{opacity:.62}
+</style>
+<style media="(max-width:600px)">
  body{padding:12px}
  main{width:100%}
  header{align-items:flex-start;margin-bottom:18px}
@@ -799,9 +803,6 @@ footer a{color:var(--muted)}
  .delivery-table td{padding:4px 0;border:0;max-width:none}
  .delivery-table td[data-label]::before{content:attr(data-label);display:block;color:var(--muted);font-size:11px;margin-bottom:2px}
  .freshness{font-size:14px}
-}
-.freshness{margin-top:18px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;color:var(--muted);background:#0a1b2a}
-.ups.is-stale .stats,.ups.is-stale .ring{opacity:.62}
 </style>
 </head>
 <body>
@@ -1234,7 +1235,7 @@ function setupUps(){
         row.textContent=t+' ';b.type='button';b.className='maintenance-button';b.textContent='Удалить';
         b.addEventListener('click',function(){
           if(!input('admin_password').value){show('Введите пароль от панели','error');return}
-          if(window.confirm('Удалить '+t+' из мониторинга?'))run({action:'remove',name:t.split('@')[0],host:t.split('@')[1],admin_password:input('admin_password').value});
+          if(window.confirm('Удалить '+t+' из мониторинга?'))run({action:'remove',name:t.split('\x40')[0],host:t.split('\x40')[1],admin_password:input('admin_password').value});
         });
         row.appendChild(b);list.appendChild(row);
       });
@@ -1276,7 +1277,7 @@ function setupLocal(){
         found.appendChild(row);
       });
       p.local.forEach(function(n){
-        var row=el('p',{textContent:n+'@localhost '}),b=el('button',{type:'button',className:'maintenance-button',textContent:'Удалить'});
+        var row=el('p',{textContent:n+'\x40localhost '}),b=el('button',{type:'button',className:'maintenance-button',textContent:'Удалить'});
         b.addEventListener('click',function(){if(window.confirm('Удалить '+n+'?'))send({action:'remove_local',name:n}).then(done)});
         row.appendChild(b);found.appendChild(row);
       });
@@ -1447,7 +1448,11 @@ footer a{color:var(--muted)}
 .maintenance-button.restore{border-color:#80652d}
 .maintenance-status{min-height:20px;margin-top:12px;color:var(--muted);font-size:13px;overflow-wrap:anywhere}
 .maintenance-status.error{color:#ff5d6c}.maintenance-status.success{color:#3df5b0}
-@media(max-width:600px){
+
+.freshness{margin-top:18px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;color:var(--muted);background:#0a1b2a}
+.ups.is-stale .stats,.ups.is-stale .ring{opacity:.62}
+</style>
+<style media="(max-width:600px)">
  body{padding:12px}
  main{width:100%}
  header{align-items:flex-start;margin-bottom:18px}
@@ -1484,9 +1489,6 @@ footer a{color:var(--muted)}
  .delivery-table td{padding:4px 0;border:0;max-width:none}
  .delivery-table td[data-label]::before{content:attr(data-label);display:block;color:var(--muted);font-size:11px;margin-bottom:2px}
  .freshness{font-size:14px}
-}
-.freshness{margin-top:18px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;color:var(--muted);background:#0a1b2a}
-.ups.is-stale .stats,.ups.is-stale .ring{opacity:.62}
 </style>
 </head>
 <body>
