@@ -3,7 +3,7 @@
 set -euo pipefail
 [ "$EUID" -eq 0 ] || { echo "Запустите через sudo"; exit 1; }
 
-VERSION="0.7.1"
+VERSION="0.8.0"
 VERSION_FILE=/etc/nut/web-dashboard-version
 
 usage() {
@@ -37,6 +37,14 @@ check_dashboard() {
       failed=1
     fi
   done
+  if grep -q 'def process_one_delivery' /usr/local/bin/nut-notify.py 2>/dev/null; then
+    if systemctl is-active --quiet nut-notify; then
+      echo "OK: служба nut-notify"
+    else
+      echo "ОШИБКА: служба nut-notify не активна"
+      failed=1
+    fi
+  fi
   if command -v curl >/dev/null && curl -fsS --max-time 5 http://127.0.0.1:8099/healthz | grep -q '"status": "ok"'; then
     echo "OK: healthcheck nut-login"
   else
@@ -253,6 +261,14 @@ create_backup() {
   history_db_tool backup /var/lib/nut-history "$destination/nut-history"
 }
 
+restart_notify_worker() {
+  if grep -q 'def process_one_delivery' /usr/local/bin/nut-notify.py 2>/dev/null; then
+    systemctl restart nut-notify
+  else
+    systemctl stop nut-notify 2>/dev/null || true
+  fi
+}
+
 if [ "${1:-}" = backup ]; then
   DEST="${2:-/root/nut-manual-backup-$(date +%Y%m%d-%H%M%S)-$$}"
   create_backup "$DEST"
@@ -270,8 +286,8 @@ if [ "${1:-}" = restore ]; then
   PRE="/root/nut-pre-restore-$(date +%Y%m%d-%H%M%S)-$$"
   create_backup "$PRE"
   echo "Текущее состояние сохранено: $PRE"
-  systemctl stop nut-monitor nut-metrics nut-login fcgiwrap.service fcgiwrap.socket 2>/dev/null || true
-  trap 'rc=$?; echo "Восстановление прервано (код $rc). Pre-restore-копия: $PRE" >&2; systemctl start fcgiwrap.socket 2>/dev/null || true; systemctl restart nut-login nut-metrics nut-monitor 2>/dev/null || true; exit "$rc"' ERR
+  systemctl stop nut-monitor nut-metrics nut-notify nut-login fcgiwrap.service fcgiwrap.socket 2>/dev/null || true
+  trap 'rc=$?; echo "Восстановление прервано (код $rc). Pre-restore-копия: $PRE" >&2; systemctl start fcgiwrap.socket 2>/dev/null || true; systemctl restart nut-login nut-metrics nut-monitor 2>/dev/null || true; restart_notify_worker 2>/dev/null || true; exit "$rc"' ERR
   [ ! -d "$SRC/nut" ] || cp -a "$SRC/nut/." /etc/nut/
   [ ! -d "$SRC/nginx" ] || cp -a "$SRC/nginx/." /etc/nginx/
   for p in "$SRC"/nut-*; do [ ! -f "$p" ] || cp -a "$p" /usr/local/bin/; done
@@ -284,6 +300,7 @@ if [ "${1:-}" = restore ]; then
   systemctl daemon-reload
   systemctl start fcgiwrap.socket
   systemctl restart nut-driver-enumerator nut-server nut-monitor nut-login nut-metrics
+  restart_notify_worker
   systemctl reload-or-restart nginx
   check_dashboard
   trap - ERR
@@ -484,7 +501,7 @@ footer a{color:var(--muted)}
 .delivery-table th{color:var(--muted);font-weight:500}
 .delivery-table td:last-child{max-width:260px;overflow-wrap:anywhere}
 .delivery-status{font-weight:600}
-.delivery-status.sent{color:#3df5b0}.delivery-status.failed{color:#ff5d6c}.delivery-status.pending{color:#ffc247}.delivery-status.skipped{color:#86a6bd}
+.delivery-status.sent{color:#3df5b0}.delivery-status.failed{color:#ff5d6c}.delivery-status.pending,.delivery-status.sending{color:#ffc247}.delivery-status.skipped{color:#86a6bd}
 #live-status{display:block;margin-top:6px}
 .maintenance-note{color:var(--muted);font-size:13px;max-width:760px}
 .maintenance-actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:16px}
@@ -803,7 +820,7 @@ function setupJournal(){
   var currentUps=new URLSearchParams(location.search).get('host')||'';
   var suffix=currentUps?'&ups='+encodeURIComponent(currentUps):'';
   var section=document.createElement('section');section.className='panel telegram-log journal-panel';
-  section.innerHTML='<div class="history-head"><h2>Журнал</h2><label id="delivery-filter-wrap" hidden>Статус <select id="delivery-filter"><option value="">Все</option><option value="sent">Доставлено</option><option value="failed">Ошибка</option><option value="pending">Отправляется</option><option value="skipped">Пропущено</option></select></label></div>'+
+  section.innerHTML='<div class="history-head"><h2>Журнал</h2><label id="delivery-filter-wrap" hidden>Статус <select id="delivery-filter"><option value="">Все</option><option value="sent">Доставлено</option><option value="failed">Ошибка</option><option value="pending">В очереди</option><option value="sending">Отправляется</option><option value="skipped">Пропущено</option></select></label></div>'+
     '<div class="range-switch journal-tabs" role="group" aria-label="Тип журнала"><button type="button" data-tab="events" aria-pressed="true">События</button><button type="button" data-tab="telegram" aria-pressed="false">Telegram</button></div>'+
     '<div id="events-view"><div class="chart-status" role="status">Загрузка…</div><div class="delivery-list"><table class="delivery-table events-table"><thead><tr><th>Время</th><th>Узел</th><th>ИБП</th><th>Событие</th></tr></thead><tbody class="events-body"></tbody></table></div></div>'+
     '<div id="telegram-view" hidden><div class="chart-status" role="status">Загрузка…</div><div class="delivery-list"><table class="delivery-table"><thead><tr><th>Время</th><th>ИБП</th><th>Событие</th><th>Сообщение</th><th>Статус</th><th>Дубли</th><th>Результат</th></tr></thead><tbody class="delivery-body"></tbody></table></div></div>';
@@ -812,7 +829,7 @@ function setupJournal(){
   var eventsStatus=section.querySelector('#events-view .chart-status'),deliveryStatus=section.querySelector('#telegram-view .chart-status');
   var filter=section.querySelector('#delivery-filter'),filterWrap=section.querySelector('#delivery-filter-wrap'),latest=[];
   var eventsSerial=0,deliveriesSerial=0;
-  var labels={sent:'Доставлено',failed:'Ошибка',pending:'Отправляется',skipped:'Пропущено'};
+  var labels={sent:'Доставлено',failed:'Ошибка',pending:'В очереди',sending:'Отправляется',skipped:'Пропущено'};
   function cell(row,label,value,css){
     var td=row.insertCell();td.dataset.label=label;td.textContent=value;
     if(css)td.className=css;return td;
@@ -1035,7 +1052,7 @@ footer a{color:var(--muted)}
 .delivery-table th{color:var(--muted);font-weight:500}
 .delivery-table td:last-child{max-width:260px;overflow-wrap:anywhere}
 .delivery-status{font-weight:600}
-.delivery-status.sent{color:#3df5b0}.delivery-status.failed{color:#ff5d6c}.delivery-status.pending{color:#ffc247}.delivery-status.skipped{color:#86a6bd}
+.delivery-status.sent{color:#3df5b0}.delivery-status.failed{color:#ff5d6c}.delivery-status.pending,.delivery-status.sending{color:#ffc247}.delivery-status.skipped{color:#86a6bd}
 #live-status{display:block;margin-top:6px}
 .maintenance-note{color:var(--muted);font-size:13px;max-width:760px}
 .maintenance-actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:16px}
@@ -1377,7 +1394,7 @@ function setupJournal(){
   var currentUps=new URLSearchParams(location.search).get('host')||'';
   var suffix=currentUps?'&ups='+encodeURIComponent(currentUps):'';
   var section=document.createElement('section');section.className='panel telegram-log journal-panel';
-  section.innerHTML='<div class="history-head"><h2>Журнал</h2><label id="delivery-filter-wrap" hidden>Статус <select id="delivery-filter"><option value="">Все</option><option value="sent">Доставлено</option><option value="failed">Ошибка</option><option value="pending">Отправляется</option><option value="skipped">Пропущено</option></select></label></div>'+
+  section.innerHTML='<div class="history-head"><h2>Журнал</h2><label id="delivery-filter-wrap" hidden>Статус <select id="delivery-filter"><option value="">Все</option><option value="sent">Доставлено</option><option value="failed">Ошибка</option><option value="pending">В очереди</option><option value="sending">Отправляется</option><option value="skipped">Пропущено</option></select></label></div>'+
     '<div class="range-switch journal-tabs" role="group" aria-label="Тип журнала"><button type="button" data-tab="events" aria-pressed="true">События</button><button type="button" data-tab="telegram" aria-pressed="false">Telegram</button></div>'+
     '<div id="events-view"><div class="chart-status" role="status">Загрузка…</div><div class="delivery-list"><table class="delivery-table events-table"><thead><tr><th>Время</th><th>Узел</th><th>ИБП</th><th>Событие</th></tr></thead><tbody class="events-body"></tbody></table></div></div>'+
     '<div id="telegram-view" hidden><div class="chart-status" role="status">Загрузка…</div><div class="delivery-list"><table class="delivery-table"><thead><tr><th>Время</th><th>ИБП</th><th>Событие</th><th>Сообщение</th><th>Статус</th><th>Дубли</th><th>Результат</th></tr></thead><tbody class="delivery-body"></tbody></table></div></div>';
@@ -1386,7 +1403,7 @@ function setupJournal(){
   var eventsStatus=section.querySelector('#events-view .chart-status'),deliveryStatus=section.querySelector('#telegram-view .chart-status');
   var filter=section.querySelector('#delivery-filter'),filterWrap=section.querySelector('#delivery-filter-wrap'),latest=[];
   var eventsSerial=0,deliveriesSerial=0;
-  var labels={sent:'Доставлено',failed:'Ошибка',pending:'Отправляется',skipped:'Пропущено'};
+  var labels={sent:'Доставлено',failed:'Ошибка',pending:'В очереди',sending:'Отправляется',skipped:'Пропущено'};
   function cell(row,label,value,css){
     var td=row.insertCell();td.dataset.label=label;td.textContent=value;
     if(css)td.className=css;return td;
@@ -1526,6 +1543,7 @@ chmod 644 /etc/nut/upsstats.html /etc/nut/upsstats-single.html
 cat > /usr/local/bin/nut-metrics.py <<'METRICS'
 #!/usr/bin/env python3
 """Сбор метрик всех ИБП из hosts.conf в SQLite."""
+import concurrent.futures
 import math
 import os
 import shlex
@@ -1540,11 +1558,12 @@ EVENTS_DB = os.environ.get("NUT_EVENTS_DB", "/var/lib/nut-history/events.db")
 NOTIFY_DB = os.environ.get("NUT_NOTIFY_DB", "/var/lib/nut-history/notifications.db")
 HOSTS_CONF = os.environ.get("NUT_HOSTS_CONF", "/etc/nut/hosts.conf")
 POLL_INTERVAL = int(os.environ.get("NUT_POLL_INTERVAL", "30"))
+POLL_WORKERS = int(os.environ.get("NUT_POLL_WORKERS", "4"))
 RETENTION_DAYS = int(os.environ.get("NUT_RETENTION_DAYS", "35"))
 EVENTS_RETENTION_DAYS = int(os.environ.get("NUT_EVENTS_RETENTION_DAYS", "90"))
 NOTIFY_RETENTION_DAYS = int(os.environ.get("NUT_NOTIFY_RETENTION_DAYS", "90"))
-if POLL_INTERVAL < 5 or min(RETENTION_DAYS, EVENTS_RETENTION_DAYS, NOTIFY_RETENTION_DAYS) < 1:
-    raise SystemExit("NUT_POLL_INTERVAL >= 5; все сроки хранения >= 1")
+if POLL_INTERVAL < 5 or not 1 <= POLL_WORKERS <= 32 or min(RETENTION_DAYS, EVENTS_RETENTION_DAYS, NOTIFY_RETENTION_DAYS) < 1:
+    raise SystemExit("NUT_POLL_INTERVAL >= 5, NUT_POLL_WORKERS 1..32; все сроки хранения >= 1")
 
 
 def open_db(path=DB_PATH):
@@ -1677,50 +1696,68 @@ def store_nodes(db, nodes, stamp):
               "; ".join(data["errors"])[:500] or None))
 
 
+def poll_node(host, targets):
+    """Опрос одного узла последовательный; узлы выполняются параллельно."""
+    results = []
+    for target in targets:
+        started = time.monotonic()
+        try:
+            values = read_ups(target)
+            error = communication_problem(values)
+        except (OSError, RuntimeError) as exc:
+            values, error = None, str(exc)
+        results.append({
+            "target": target,
+            "values": values,
+            "error": f"{target}: {error}" if error else None,
+            "latency": round((time.monotonic() - started) * 1000, 1),
+        })
+    return host, results
+
+
 def collect_all(db, targets, now=None):
     stamp = int(time.time() if now is None else now)
     saved = 0
     nodes = {}
-    for target in targets:
-        host = node_name(target)
-        node = nodes.setdefault(host, {"total": 0, "ok": 0, "latencies": [], "errors": []})
-        node["total"] += 1
-        started = time.monotonic()
-        try:
-            values = read_ups(target)
-        except (OSError, RuntimeError) as exc:
-            node["latencies"].append(round((time.monotonic() - started) * 1000, 1))
-            node["errors"].append(f"{target}: {exc}")
-            if target not in collect_all.failures:
-                print(f"{target}: сбор метрик недоступен: {exc}", file=sys.stderr, flush=True)
-                collect_all.failures.add(target)
-            continue
-        problem = communication_problem(values)
-        if problem:
-            node["latencies"].append(round((time.monotonic() - started) * 1000, 1))
-            node["errors"].append(f"{target}: {problem}")
-            if target not in collect_all.failures:
-                print(f"{target}: {problem}", file=sys.stderr, flush=True)
-                collect_all.failures.add(target)
-            continue
-        if target in collect_all.failures:
-            print(f"{target}: сбор метрик восстановлен", file=sys.stderr, flush=True)
-            collect_all.failures.discard(target)
-        node["latencies"].append(round((time.monotonic() - started) * 1000, 1))
-        node["ok"] += 1
-        db.execute("""
-            INSERT OR REPLACE INTO samples (
-                ts, ups, load, charge, runtime, input_voltage, output_voltage,
-                temperature, status, driver_state
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, (
-            stamp, target, number(values, "ups.load"), number(values, "battery.charge"),
-            number(values, "battery.runtime"), number(values, "input.voltage"),
-            number(values, "output.voltage"),
-            number(values, "ups.temperature"), values.get("ups.status"),
-            values.get("driver.state"),
-        ))
-        saved += 1
+    groups = {}
+    for target in sorted(targets):
+        groups.setdefault(node_name(target), []).append(target)
+    if not groups:
+        store_nodes(db, nodes, stamp)
+        db.commit()
+        return 0
+    workers = min(POLL_WORKERS, len(groups))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
+        polled = executor.map(lambda item: poll_node(*item), groups.items())
+        for host, results in polled:
+            node = {"total": len(results), "ok": 0, "latencies": [], "errors": []}
+            nodes[host] = node
+            for result in results:
+                target, values, error = result["target"], result["values"], result["error"]
+                node["latencies"].append(result["latency"])
+                if error:
+                    node["errors"].append(error)
+                    if target not in collect_all.failures:
+                        print(error, file=sys.stderr, flush=True)
+                        collect_all.failures.add(target)
+                    continue
+                if target in collect_all.failures:
+                    print(f"{target}: сбор метрик восстановлен", file=sys.stderr, flush=True)
+                    collect_all.failures.discard(target)
+                node["ok"] += 1
+                db.execute("""
+                    INSERT OR REPLACE INTO samples (
+                        ts, ups, load, charge, runtime, input_voltage, output_voltage,
+                        temperature, status, driver_state
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, (
+                    stamp, target, number(values, "ups.load"), number(values, "battery.charge"),
+                    number(values, "battery.runtime"), number(values, "input.voltage"),
+                    number(values, "output.voltage"),
+                    number(values, "ups.temperature"), values.get("ups.status"),
+                    values.get("driver.state"),
+                ))
+                saved += 1
     store_nodes(db, nodes, stamp)
     db.commit()
     return saved
@@ -1809,6 +1846,10 @@ os.umask(0o007)
 DB_PATH = os.environ.get("NUT_NOTIFY_DB", "/var/lib/nut-history/notifications.db")
 CONF = os.environ.get("NUT_TELEGRAM_CONF", "/etc/nut/telegram.conf")
 PENDING_TIMEOUT = 300
+MAX_ATTEMPTS = int(os.environ.get("NUT_NOTIFY_MAX_ATTEMPTS", "5"))
+RETRY_BASE = int(os.environ.get("NUT_NOTIFY_RETRY_BASE", "30"))
+if MAX_ATTEMPTS < 1 or RETRY_BASE < 1:
+    raise SystemExit("NUT_NOTIFY_MAX_ATTEMPTS и NUT_NOTIFY_RETRY_BASE должны быть >= 1")
 CATEGORIES = {
     "ONBATT": "power", "ONLINE": "power", "LOWBATT": "battery",
     "COMMBAD": "communication", "NOCOMM": "communication",
@@ -1843,7 +1884,9 @@ def open_db(path=DB_PATH):
             status TEXT NOT NULL,
             http_code INTEGER,
             error TEXT,
-            duplicates INTEGER NOT NULL DEFAULT 0
+            duplicates INTEGER NOT NULL DEFAULT 0,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            next_attempt_ts INTEGER
         )
     """)
     db.execute("""
@@ -1855,10 +1898,21 @@ def open_db(path=DB_PATH):
             PRIMARY KEY (ups, category)
         ) WITHOUT ROWID
     """)
+    columns = {row[1] for row in db.execute("PRAGMA table_info(deliveries)")}
+    if "attempts" not in columns:
+        db.execute("ALTER TABLE deliveries ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0")
+    if "next_attempt_ts" not in columns:
+        db.execute("ALTER TABLE deliveries ADD COLUMN next_attempt_ts INTEGER")
     db.execute("CREATE INDEX IF NOT EXISTS deliveries_ups_id ON deliveries(ups, id)")
+    db.execute("DROP INDEX IF EXISTS one_pending_delivery")
     db.execute("""
-        CREATE UNIQUE INDEX IF NOT EXISTS one_pending_delivery
-        ON deliveries(ups, event_type) WHERE status = 'pending' AND event_type <> 'MANUAL'
+        CREATE UNIQUE INDEX IF NOT EXISTS one_active_delivery
+        ON deliveries(ups, event_type)
+        WHERE status IN ('pending', 'sending') AND event_type <> 'MANUAL'
+    """)
+    db.execute("""
+        CREATE INDEX IF NOT EXISTS deliveries_worker_queue
+        ON deliveries(status, next_attempt_ts, id)
     """)
     db.commit()
     return db
@@ -1883,24 +1937,30 @@ def claim_delivery(db, ups, event_type, title, text, now=None, dedup=True):
                     db.execute("UPDATE deliveries SET duplicates = duplicates + 1 WHERE id = ?", row)
                 db.commit()
                 return None
-            pending = db.execute("""
-                SELECT id, updated_ts FROM deliveries
-                WHERE ups = ? AND event_type = ? AND status = 'pending'
+            active = db.execute("""
+                SELECT id, status, updated_ts FROM deliveries
+                WHERE ups = ? AND event_type = ? AND status IN ('pending', 'sending')
             """, (ups, event_type)).fetchone()
-            if pending and stamp - pending[1] < PENDING_TIMEOUT:
-                db.execute("UPDATE deliveries SET duplicates = duplicates + 1 WHERE id = ?", (pending[0],))
+            if active and active[1] == "pending" and state and state[0] != event_type:
+                db.execute("""
+                    UPDATE deliveries SET status = 'skipped', updated_ts = ?, next_attempt_ts = NULL,
+                        error = 'Устаревшее событие заменено новым состоянием' WHERE id = ?
+                """, (stamp, active[0]))
+                active = None
+            if active and not (active[1] == "sending" and stamp - active[2] >= PENDING_TIMEOUT):
+                db.execute("UPDATE deliveries SET duplicates = duplicates + 1 WHERE id = ?", (active[0],))
                 db.commit()
                 return None
-            if pending:
+            if active:
                 db.execute("""
-                    UPDATE deliveries SET status = 'failed', updated_ts = ?,
+                    UPDATE deliveries SET status = 'failed', updated_ts = ?, next_attempt_ts = NULL,
                         error = 'Превышено время ожидания отправки' WHERE id = ?
-                """, (stamp, pending[0]))
+                """, (stamp, active[0]))
         cursor = db.execute("""
             INSERT INTO deliveries (ts, updated_ts, ups, event_type, category,
-                                    title, text, status)
-            VALUES (?, ?, ?, ?, ?, ?, ?, 'pending')
-        """, (stamp, stamp, ups, event_type, category, title, text))
+                                    title, text, status, next_attempt_ts)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)
+        """, (stamp, stamp, ups, event_type, category, title, text, stamp))
         db.commit()
         return cursor.lastrowid
     except Exception:
@@ -1917,8 +1977,8 @@ def finalize_delivery(db, delivery_id, status, http_code=None, error="", now=Non
         raise ValueError("Запись доставки не найдена")
     with db:
         db.execute("""
-            UPDATE deliveries SET status = ?, http_code = ?, error = ?, updated_ts = ?
-            WHERE id = ?
+            UPDATE deliveries SET status = ?, http_code = ?, error = ?, updated_ts = ?,
+                next_attempt_ts = NULL WHERE id = ?
         """, (status, http_code, error[:500] or None, stamp, delivery_id))
         if status == "sent":
             db.execute("""
@@ -1927,6 +1987,84 @@ def finalize_delivery(db, delivery_id, status, http_code=None, error="", now=Non
                 ON CONFLICT(ups, category) DO UPDATE SET
                     last_type = excluded.last_type, last_ts = excluded.last_ts
             """, (row[0], row[2], row[1], stamp))
+
+
+def recover_stale_sending(db, now=None):
+    stamp = int(time.time() if now is None else now)
+    with db:
+        db.execute("""
+            UPDATE deliveries SET status = 'failed', updated_ts = ?, next_attempt_ts = NULL,
+                error = 'Worker прерван во время отправки'
+            WHERE status = 'sending' AND updated_ts <= ?
+        """, (stamp, stamp - PENDING_TIMEOUT))
+
+
+def claim_next_delivery(db, now=None):
+    """Атомарно берёт одно задание; сетевая операция выполняется вне транзакции."""
+    stamp = int(time.time() if now is None else now)
+    recover_stale_sending(db, stamp)
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        row = db.execute("""
+            SELECT id, text, attempts, ups, category FROM deliveries
+            WHERE status = 'pending' AND COALESCE(next_attempt_ts, 0) <= ?
+            ORDER BY id LIMIT 1
+        """, (stamp,)).fetchone()
+        if not row:
+            db.commit()
+            return None
+        db.execute("""
+            UPDATE deliveries SET status = 'sending', updated_ts = ?,
+                attempts = attempts + 1, error = NULL WHERE id = ?
+        """, (stamp, row[0]))
+        db.commit()
+        return {"id": row[0], "text": row[1], "attempts": row[2] + 1,
+                "ups": row[3], "category": row[4]}
+    except Exception:
+        db.rollback()
+        raise
+
+
+def finish_worker_delivery(db, delivery, status, http_code=None, error="", now=None):
+    stamp = int(time.time() if now is None else now)
+    if status in ("sent", "skipped"):
+        finalize_delivery(db, delivery["id"], status, http_code, error, stamp)
+        return status
+    attempts = delivery["attempts"]
+    if attempts >= MAX_ATTEMPTS:
+        finalize_delivery(db, delivery["id"], "failed", http_code, error, stamp)
+        return "failed"
+    multipliers = (1, 2, 4, 10)
+    delay = min(300, RETRY_BASE * multipliers[min(attempts - 1, len(multipliers) - 1)])
+    message = f"Попытка {attempts}/{MAX_ATTEMPTS}: {error}; повтор через {delay} с"
+    with db:
+        db.execute("""
+            UPDATE deliveries SET status = 'pending', http_code = ?, error = ?,
+                updated_ts = ?, next_attempt_ts = ? WHERE id = ?
+        """, (http_code, message[:500], stamp, stamp + delay, delivery["id"]))
+    return "pending"
+
+
+def process_one_delivery(db, now=None):
+    delivery = claim_next_delivery(db, now)
+    if not delivery:
+        return None
+    newer_sent = db.execute("""
+        SELECT 1 FROM deliveries
+        WHERE ups = ? AND category = ? AND id > ? AND status = 'sent' LIMIT 1
+    """, (delivery["ups"], delivery["category"], delivery["id"])).fetchone()
+    if newer_sent:
+        finalize_delivery(
+            db, delivery["id"], "skipped", None,
+            "Событие устарело: более новое состояние уже доставлено", time.time() if now is None else now,
+        )
+        return "skipped"
+    try:
+        config = load_config()
+        status, http_code, error = send_telegram(config, delivery["text"])
+    except Exception as exc:
+        status, http_code, error = "failed", None, str(exc)
+    return finish_worker_delivery(db, delivery, status, http_code, error, now)
 
 
 def load_config(path=CONF):
@@ -2012,7 +2150,42 @@ def send_telegram(config, text):
     return "failed", http_code, response.get("description") or f"Telegram HTTP {http_code}"
 
 
+def wait_manual_delivery(db, delivery_id, timeout=35):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        row = db.execute(
+            "SELECT status, error FROM deliveries WHERE id = ?", (delivery_id,)
+        ).fetchone()
+        if row and row[0] == "sent":
+            print("manual: Telegram доставлено")
+            return 0
+        if row and row[0] == "skipped":
+            print(row[1], file=sys.stderr)
+            return 0
+        if row and row[0] == "failed":
+            print(f"Telegram: {row[1]}", file=sys.stderr)
+            return 1
+        time.sleep(0.25)
+    print("Проверка остаётся в очереди; результат смотрите в журнале панели", file=sys.stderr)
+    return 1
+
+
 def main():
+    if "--worker" in sys.argv:
+        db = open_db()
+        try:
+            while True:
+                if process_one_delivery(db) is None:
+                    time.sleep(1)
+        finally:
+            db.close()
+    if "--once" in sys.argv:
+        db = open_db()
+        try:
+            process_one_delivery(db)
+            return 0
+        finally:
+            db.close()
     ups = os.environ.get("UPSNAME", "")
     event_type = os.environ.get("NOTIFYTYPE", "")
     title, text = build_message(ups, event_type, sys.argv[1] if len(sys.argv) > 1 else None)
@@ -2029,20 +2202,8 @@ def main():
                 ["/usr/local/bin/nut-log.py", event_type, ups],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
             )
-        try:
-            config = load_config()
-            status, http_code, error = send_telegram(config, text)
-        except Exception as exc:
-            status, http_code, error = "failed", None, str(exc)
-        finalize_delivery(db, delivery_id, status, http_code, error)
-        if status == "sent":
-            print(f"{ups or 'manual'}: Telegram доставлено")
             return 0
-        if status == "skipped":
-            print(error, file=sys.stderr)
-            return 0
-        print(f"Telegram: {error}", file=sys.stderr)
-        return 1
+        return wait_manual_delivery(db, delivery_id)
     finally:
         db.close()
 
@@ -2324,17 +2485,17 @@ def telegram_payload(ups="", limit=50, db_path=NOTIFY_DB):
         if ups:
             rows = db.execute("""
                 SELECT id, ts, ups, event_type, title, status, http_code,
-                       error, duplicates FROM deliveries
+                       error, duplicates, attempts, next_attempt_ts FROM deliveries
                 WHERE ups = ? ORDER BY id DESC LIMIT ?
             """, (ups, limit)).fetchall()
         else:
             rows = db.execute("""
                 SELECT id, ts, ups, event_type, title, status, http_code,
-                       error, duplicates FROM deliveries
+                       error, duplicates, attempts, next_attempt_ts FROM deliveries
                 ORDER BY id DESC LIMIT ?
             """, (limit,)).fetchall()
         keys = ("id", "ts", "ups", "event_type", "title", "status",
-                "http_code", "error", "duplicates")
+                "http_code", "error", "duplicates", "attempts", "next_attempt_ts")
         payload["notifications"] = [dict(zip(keys, row)) for row in rows]
     finally:
         db.close()
@@ -2808,13 +2969,19 @@ done
 if [ ! -f /etc/nut/metrics.conf ]; then
   cat > /etc/nut/metrics.conf <<'METRICS_CONF'
 NUT_POLL_INTERVAL=30
+NUT_POLL_WORKERS=4
 NUT_RETENTION_DAYS=35
 NUT_EVENTS_RETENTION_DAYS=90
 NUT_NOTIFY_RETENTION_DAYS=90
+NUT_NOTIFY_MAX_ATTEMPTS=5
+NUT_NOTIFY_RETRY_BASE=30
 METRICS_CONF
 fi
+setkv /etc/nut/metrics.conf "NUT_POLL_WORKERS=4"
 setkv /etc/nut/metrics.conf "NUT_EVENTS_RETENTION_DAYS=90"
 setkv /etc/nut/metrics.conf "NUT_NOTIFY_RETENTION_DAYS=90"
+setkv /etc/nut/metrics.conf "NUT_NOTIFY_MAX_ATTEMPTS=5"
+setkv /etc/nut/metrics.conf "NUT_NOTIFY_RETRY_BASE=30"
 chown root:root /etc/nut/metrics.conf
 chmod 644 /etc/nut/metrics.conf
 
@@ -2848,6 +3015,29 @@ ReadWritePaths=/var/lib/nut-history
 [Install]
 WantedBy=multi-user.target
 METRICS_UNIT
+cat > /etc/systemd/system/nut-notify.service <<'NOTIFY_UNIT'
+[Unit]
+Description=NUT persistent Telegram notification worker
+After=network.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=nut
+Group=www-data
+EnvironmentFile=-/etc/nut/metrics.conf
+ExecStart=/usr/bin/python3 /usr/local/bin/nut-notify.py --worker
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/nut-history
+
+[Install]
+WantedBy=multi-user.target
+NOTIFY_UNIT
 cat > /etc/systemd/system/nut-login.service <<'UNIT'
 [Unit]
 Description=NUT web login
@@ -2861,9 +3051,9 @@ Restart=on-failure
 WantedBy=multi-user.target
 UNIT
 systemctl daemon-reload
-systemctl enable nut-login nut-metrics fcgiwrap.socket
+systemctl enable nut-login nut-metrics nut-notify fcgiwrap.socket
 systemctl start fcgiwrap.socket
-systemctl restart nut-metrics
+systemctl restart nut-metrics nut-notify
 systemctl restart nut-login
 
 N=/etc/nginx/sites-available/nut
