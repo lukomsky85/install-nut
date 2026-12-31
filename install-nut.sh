@@ -3,7 +3,7 @@
 set -euo pipefail
 [ "$EUID" -eq 0 ] || { echo "Запустите через sudo"; exit 1; }
 
-VERSION="0.9.3"
+VERSION="0.9.4"
 VERSION_FILE=/etc/nut/web-dashboard-version
 
 usage() {
@@ -2883,7 +2883,7 @@ class H(BaseHTTPRequestHandler):
                 pass
             result = subprocess.run([
                 "sudo", "-n", "/usr/bin/systemd-run", "--unit=nut-web-restore",
-                "--service-type=oneshot", "--collect", "/usr/local/sbin/nut-web-maintenance.py", "restore",
+                "--service-type=oneshot", "--collect", "--no-block", "/usr/local/sbin/nut-web-maintenance.py", "restore",
             ], capture_output=True, text=True, timeout=15)
             if result.returncode:
                 raise RuntimeError(result.stderr[-1000:])
@@ -3221,7 +3221,7 @@ install -m 755 "$0" /usr/local/sbin/nut-dashboard-installer
 chmod 755 /usr/local/sbin/nut-web-maintenance.py
 install -d -o root -g www-data -m 2770 /var/lib/nut-maintenance
 cat > /etc/sudoers.d/nut-web-maintenance <<'SUDOERS'
-www-data ALL=(root) NOPASSWD: /usr/bin/systemd-run --unit=nut-web-backup --service-type=oneshot --collect --wait /usr/local/sbin/nut-web-maintenance.py backup, /usr/bin/systemd-run --unit=nut-web-restore --service-type=oneshot --collect /usr/local/sbin/nut-web-maintenance.py restore
+www-data ALL=(root) NOPASSWD: /usr/bin/systemd-run --unit=nut-web-backup --service-type=oneshot --collect --wait /usr/local/sbin/nut-web-maintenance.py backup, /usr/bin/systemd-run --unit=nut-web-restore --service-type=oneshot --collect --no-block /usr/local/sbin/nut-web-maintenance.py restore
 SUDOERS
 chmod 440 /etc/sudoers.d/nut-web-maintenance
 visudo -cf /etc/sudoers.d/nut-web-maintenance
