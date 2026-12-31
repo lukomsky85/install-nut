@@ -3,7 +3,7 @@
 set -euo pipefail
 [ "$EUID" -eq 0 ] || { echo "Запустите через sudo"; exit 1; }
 
-VERSION="0.7.0"
+VERSION="0.7.1"
 VERSION_FILE=/etc/nut/web-dashboard-version
 
 usage() {
@@ -2145,7 +2145,7 @@ if __name__ == "__main__" and len(sys.argv) == 3:
 LOG
 cat > /usr/local/bin/nut-login.py <<'LOGIN'
 #!/usr/bin/env python3
-import base64, getpass, hashlib, hmac, json, os, secrets, sqlite3, subprocess, sys, tempfile, time
+import base64, getpass, hashlib, hmac, json, os, secrets, sqlite3, subprocess, sys, tempfile, threading, time
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs
@@ -2156,6 +2156,10 @@ NOTIFY_DB = os.environ.get("NUT_NOTIFY_DB", "/var/lib/nut-history/notifications.
 EVENTS_DB = os.environ.get("NUT_EVENTS_DB", "/var/lib/nut-history/events.db")
 TTL = 12 * 3600
 STALE_AFTER = max(90, int(os.environ.get("NUT_POLL_INTERVAL", "30")) * 3)
+LOGIN_WINDOW = 600
+LOGIN_MAX_FAILURES = 5
+LOGIN_FAILURES = {}
+LOGIN_LOCK = threading.Lock()
 RANGES = {
     "2h": (2 * 3600, 30),
     "24h": (24 * 3600, 6 * 60),
@@ -2166,6 +2170,33 @@ RANGES = {
 
 def digest(pw, salt):
     return hashlib.pbkdf2_hmac("sha256", pw.encode(), bytes.fromhex(salt), 300000).hex()
+
+
+def login_throttled(ip, now=None):
+    """Возвращает Retry-After только после пяти неудачных паролей за 10 минут."""
+    current = time.time() if now is None else now
+    with LOGIN_LOCK:
+        attempts = [ts for ts in LOGIN_FAILURES.get(ip, []) if current - ts < LOGIN_WINDOW]
+        if attempts:
+            LOGIN_FAILURES[ip] = attempts
+        else:
+            LOGIN_FAILURES.pop(ip, None)
+        if len(attempts) < LOGIN_MAX_FAILURES:
+            return 0
+        return max(1, int(LOGIN_WINDOW - (current - attempts[0])) + 1)
+
+
+def record_login_failure(ip, now=None):
+    current = time.time() if now is None else now
+    with LOGIN_LOCK:
+        attempts = [ts for ts in LOGIN_FAILURES.get(ip, []) if current - ts < LOGIN_WINDOW]
+        attempts.append(current)
+        LOGIN_FAILURES[ip] = attempts
+
+
+def clear_login_failures(ip):
+    with LOGIN_LOCK:
+        LOGIN_FAILURES.pop(ip, None)
 
 
 def metrics_payload(ups, range_name, db_path=METRICS_DB, now=None):
@@ -2533,14 +2564,21 @@ class H(BaseHTTPRequestHandler):
             return self.restore_archive()
         if self.path != "/nut-login":
             return self.send(404, "Not found", content_type="text/plain; charset=utf-8")
+        ip = self.headers.get("X-Real-IP", self.client_address[0]).strip()[:100]
+        retry = login_throttled(ip)
+        if retry:
+            message = f"<p>Слишком много неудачных попыток. Повторите через {retry} с.</p>"
+            return self.send(429, PAGE.replace("ERR", message), headers=[("Retry-After", str(retry))])
         size = min(int(self.headers.get("Content-Length", 0)), 4096)
         q = parse_qs(self.rfile.read(size).decode(errors="ignore"))
         user, pw = q.get("user", [""])[0], q.get("password", [""])[0]
         ok = hmac.compare_digest(user.encode(), C["user"].encode()) & hmac.compare_digest(digest(pw, C["salt"]), C["hash"])
         if not ok:
+            record_login_failure(ip)
             time.sleep(2)
         if not ok:
             return self.send(200, PAGE.replace("ERR", "<p>Неверный логин или пароль</p>"))
+        clear_login_failures(ip)
         exp = int(time.time()) + TTL
         cookie = f"nut={exp}.{sign(exp)}; Max-Age={TTL}; Path=/; HttpOnly; SameSite=Strict; Secure"
         self.send(303, headers=[("Location", "/"), ("Set-Cookie", cookie)])
@@ -2843,7 +2881,7 @@ server {
         proxy_pass_request_body off;
         proxy_set_header Content-Length "";
     }
-    location = /nut-login   { proxy_pass http://127.0.0.1:8099; }
+    location = /nut-login   { proxy_pass http://127.0.0.1:8099; proxy_set_header X-Real-IP $remote_addr; }
     location = /nut-logout  { proxy_pass http://127.0.0.1:8099; }
     location = /nut-history { proxy_pass http://127.0.0.1:8099; }
     location @nutlogin { return 302 $scheme://$http_host/nut-login; }
@@ -2912,17 +2950,11 @@ NGX_HEADERS
 if ! grep -qF 'include /etc/nginx/nut-security-headers.conf;' "$N"; then
   sed -i '/^[[:space:]]*server_name[[:space:]]/a\    include /etc/nginx/nut-security-headers.conf;' "$N"
 fi
-cat > /etc/nginx/conf.d/nut-login-limit.conf <<'NGX_LIMIT'
-# GET только открывает форму; лимитируются исключительно попытки входа POST.
-map $request_method $nut_login_limit_key {
-    default "";
-    POST $binary_remote_addr;
-}
-limit_req_zone $nut_login_limit_key zone=nut_login:1m rate=5r/m;
-NGX_LIMIT
-if ! grep -qF 'limit_req zone=nut_login' "$N"; then
-  sed -i '/^[[:space:]]*location = \/nut-login[[:space:]]*{/a\        limit_req zone=nut_login burst=5 nodelay;\n        limit_req_status 429;' "$N"
-fi
+# Удаляем прежний nginx rate limit: в однострочном location он мог оказаться на уровне server.
+# Теперь только приложение учитывает неудачные POST-попытки по реальному IP.
+rm -f /etc/nginx/conf.d/nut-login-limit.conf
+sed -i -E '/^[[:space:]]*#?[[:space:]]*limit_req[[:space:]]+zone=nut_login/d; /^[[:space:]]*limit_req_status[[:space:]]+429;/d' "$N"
+sed -i -E 's#^([[:space:]]*)location = /nut-login[[:space:]]*\{[[:space:]]*proxy_pass http://127.0.0.1:8099;[[:space:]]*\}#\1location = /nut-login   { proxy_pass http://127.0.0.1:8099; proxy_set_header X-Real-IP $remote_addr; }#' "$N"
 nginx -t
 systemctl enable nginx
 systemctl reload-or-restart nginx
