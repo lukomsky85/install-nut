@@ -3,7 +3,7 @@
 set -euo pipefail
 [ "$EUID" -eq 0 ] || { echo "Запустите через sudo"; exit 1; }
 
-VERSION="0.6.0"
+VERSION="0.6.1"
 VERSION_FILE=/etc/nut/web-dashboard-version
 
 usage() {
@@ -2467,7 +2467,12 @@ if ! grep -qF 'include /etc/nginx/nut-security-headers.conf;' "$N"; then
   sed -i '/^[[:space:]]*server_name[[:space:]]/a\    include /etc/nginx/nut-security-headers.conf;' "$N"
 fi
 cat > /etc/nginx/conf.d/nut-login-limit.conf <<'NGX_LIMIT'
-limit_req_zone $binary_remote_addr zone=nut_login:1m rate=5r/m;
+# GET только открывает форму; лимитируются исключительно попытки входа POST.
+map $request_method $nut_login_limit_key {
+    default "";
+    POST $binary_remote_addr;
+}
+limit_req_zone $nut_login_limit_key zone=nut_login:1m rate=5r/m;
 NGX_LIMIT
 if ! grep -qF 'limit_req zone=nut_login' "$N"; then
   sed -i '/^[[:space:]]*location = \/nut-login[[:space:]]*{/a\        limit_req zone=nut_login burst=5 nodelay;\n        limit_req_status 429;' "$N"

@@ -280,7 +280,7 @@ sudo bash install-nut.sh restore /root/nut-before-upgrade
 ## Безопасность
 
 - Веб-интерфейс работает по HTTPS с самоподписанным сертификатом, поэтому браузер покажет предупреждение. Включить на уже установленном сервере: `sudo bash install-nut.sh ssl`.
-- Сессионная cookie имеет `HttpOnly`, `SameSite=Strict` и `Secure`. Nginx ограничивает запросы входа до 5 запросов в минуту на IP с burst 5 и добавляет CSP, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff` и `Referrer-Policy: no-referrer`. Эти правила применяются также при обновлении существующей установки.
+- Сессионная cookie имеет `HttpOnly`, `SameSite=Strict` и `Secure`. Nginx ограничивает только POST-попытки входа до 5 запросов в минуту на IP с burst 5; открытие и обновление страницы входа GET лимит не расходуют. Также добавляются CSP, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff` и `Referrer-Policy: no-referrer`. Эти правила применяются и при обновлении существующей установки. При HTTP 429 подождите 1–2 минуты без повторных запросов.
 - Обмен между серверами NUT (порт 3493) этим не шифруется. Для него используйте VPN, например WireGuard.
 - Не добавляйте в репозиторий `telegram.conf`, `webauth.json`, `upsd.users`, `upsmon.conf` с паролями, базы `events.db`, `metrics.db` и `notifications.db`, а также WAL/SHM-файлы.
 
