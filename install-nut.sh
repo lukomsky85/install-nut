@@ -3,7 +3,7 @@
 set -euo pipefail
 [ "$EUID" -eq 0 ] || { echo "Запустите через sudo"; exit 1; }
 
-VERSION="0.10.0"
+VERSION="0.11.0"
 VERSION_FILE=/etc/nut/web-dashboard-version
 
 usage() {
@@ -1241,7 +1241,91 @@ function setupUps(){
     }).catch(function(e){show(e.message,'error')});
   });
 }
+function setupLocal(){
+  var box=document.createElement('section');box.className='panel';
+  var css='padding:10px;border-radius:8px;border:1px solid #1d3b52;background:#07131f;color:#eaf6ff';
+  box.innerHTML='<h2 style="font-weight:400">USB-ИБП этого сервера</h2><p class="maintenance-note">Во время подключения службы NUT кратко перезапустятся.</p>'+
+    '<input type="password" class="pw" placeholder="Ваш пароль от панели" autocomplete="new-password" style="'+css+'"> <button type="button" class="maintenance-button">Найти устройства</button>'+
+    '<div class="maintenance-status" role="status"></div><div class="found"></div>';
+  document.querySelector('main').insertBefore(box,document.getElementById('maintenance'));
+  var status=box.querySelector('.maintenance-status'),found=box.querySelector('.found'),find=box.querySelector('button');
+  function el(tag,props){var e=document.createElement(tag);Object.keys(props||{}).forEach(function(k){e[k]=props[k]});if(tag==='input'||tag==='select')e.style.cssText=css;return e}
+  function send(data){
+    data.admin_password=box.querySelector('.pw').value;
+    status.textContent='Выполняю, это может занять минуту…';status.className='maintenance-status';
+    return fetch('/nut-maintenance',{cache:'no-store'}).then(function(r){return r.json()}).then(function(p){
+      return fetch('/nut-ups',{method:'POST',headers:{'X-NUT-CSRF':p.csrf,'Content-Type':'application/json'},body:JSON.stringify(data)});
+    }).then(function(r){return r.json().then(function(p){if(!r.ok)throw new Error(p.error||'HTTP '+r.status);status.textContent=p.message||'';return p})})
+    .catch(function(e){status.textContent=e.message;status.className='maintenance-status error';throw e});
+  }
+  function done(){setTimeout(function(){location.reload()},1500)}
+  find.addEventListener('click',function(){
+    send({action:'scan'}).then(function(p){
+      found.textContent='';
+      if(!p.devices.length)status.textContent='USB-устройства не найдены';
+      p.devices.forEach(function(d){
+        var row=el('p'),name=el('input',{placeholder:'имя, например ups3'}),title=el('input',{placeholder:'Название'}),sub=el('select'),add=el('button',{type:'button',className:'maintenance-button',textContent:'Подключить'});
+        row.appendChild(el('b',{textContent:(d.product||'ИБП')+' · '+d.vendorid+':'+d.productid+' · '+d.driver+' '}));
+        if(d.used){row.appendChild(el('span',{textContent:'уже настроен'}))}
+        else{
+          sub.appendChild(el('option',{value:'',textContent:'subdriver: авто'}));
+          if(d.driver==='nutdrv_qx')sub.appendChild(el('option',{value:'cypress',textContent:'cypress'}));
+          [name,title,sub,add].forEach(function(x){row.appendChild(x);row.appendChild(document.createTextNode(' '))});
+          add.addEventListener('click',function(){send({action:'add_local',name:name.value.trim(),title:title.value.trim(),subdriver:sub.value,vendorid:d.vendorid,productid:d.productid}).then(done)});
+        }
+        found.appendChild(row);
+      });
+      p.local.forEach(function(n){
+        var row=el('p',{textContent:n+'@localhost '}),b=el('button',{type:'button',className:'maintenance-button',textContent:'Удалить'});
+        b.addEventListener('click',function(){if(window.confirm('Удалить '+n+'?'))send({action:'remove_local',name:n}).then(done)});
+        row.appendChild(b);found.appendChild(row);
+      });
+    }).catch(function(){});
+  });
+}
+function setupLayout(){
+  var main=document.querySelector('main'),cards=[].slice.call(main.querySelectorAll('.ups[data-ups]'));
+  var style=document.createElement('style');
+  style.textContent='main{max-width:1240px}[hidden]{display:none!important}.bar-ux{position:sticky;top:0;z-index:5;display:flex;flex-wrap:wrap;gap:8px;padding:12px 0;margin-bottom:16px;background:#0b1c2c}'+
+    '.bar-ux button,.bar-ux input,.bar-ux select{padding:9px 16px;border-radius:99px;border:1px solid #1d3b52;background:#0e2233;color:#eaf6ff;font:inherit}'+
+    '.bar-ux button[aria-pressed="true"]{border-color:#3df5b0;color:#3df5b0}.bar-ux input{flex:1;min-width:180px}'+
+    '.grid-ux{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(360px,100%),1fr));gap:16px;margin-bottom:24px}.grid-ux .ups{margin:0}.summary-item{cursor:pointer}';
+  document.head.appendChild(style);
+  var bar=document.createElement('nav');bar.className='bar-ux';
+  bar.innerHTML='<button type="button" data-tab="home">Обзор</button><button type="button" data-tab="log">Журнал</button><button type="button" data-tab="admin">Управление</button>'+
+    '<input type="search" placeholder="Поиск ИБП" aria-label="Поиск ИБП"><select aria-label="Фильтр"><option value="">Все состояния</option><option value="online">Онлайн</option><option value="onbattery">От батареи</option><option value="attention">Требуют внимания</option></select>';
+  main.insertBefore(bar,main.querySelector('.fleet-summary'));
+  var grid=document.createElement('div');grid.className='grid-ux';
+  if(cards.length){cards[0].parentNode.insertBefore(grid,cards[0]);cards.forEach(function(c){grid.appendChild(c)})}
+  var search=bar.querySelector('input'),filter=bar.querySelector('select'),tab='home';
+  try{tab=localStorage.getItem('nut-tab')||'home'}catch(e){}
+  function group(kind){return kind==='online'||kind==='onbattery'?kind:'attention'}
+  function apply(){
+    [].forEach.call(main.children,function(c){
+      if(c===bar||c.tagName==='HEADER'||c.tagName==='FOOTER'||c.tagName==='SCRIPT'||c.classList.contains('fleet-summary'))return;
+      var own=c.classList.contains('journal-panel')?'log':(c.id==='maintenance'||(c.classList.contains('panel')&&!c.classList.contains('nodes-panel')))?'admin':'home';
+      c.hidden=own!==tab;
+    });
+    bar.querySelectorAll('[data-tab]').forEach(function(b){b.setAttribute('aria-pressed',b.dataset.tab===tab)});
+    search.hidden=filter.hidden=tab!=='home';
+    var q=search.value.trim().toLowerCase();
+    cards.forEach(function(c){
+      var g=group(c.querySelector('.badge').dataset.kind);
+      c.hidden=(filter.value&&filter.value!==g)||(q&&c.textContent.toLowerCase().indexOf(q)<0);
+      c.style.order=g==='attention'?0:g==='onbattery'?1:2;
+    });
+  }
+  bar.addEventListener('click',function(e){if(e.target.dataset.tab){tab=e.target.dataset.tab;try{localStorage.setItem('nut-tab',tab)}catch(x){}apply()}});
+  search.addEventListener('input',apply);filter.addEventListener('change',apply);
+  [['summary-online','online'],['summary-battery','onbattery'],['summary-attention','attention']].forEach(function(p){
+    var item=document.getElementById(p[0]);
+    if(item)item.closest('.summary-item').addEventListener('click',function(){tab='home';filter.value=p[1];apply()});
+  });
+  apply();setInterval(apply,1000);
+}
 setupUps();
+setupLocal();
+setupLayout();
 function refreshAll(){
   refreshCurrent();
   document.querySelectorAll('.ups[data-ups]').forEach(function(u){if(u.historyReload)u.historyReload()});
@@ -3040,7 +3124,7 @@ class H(BaseHTTPRequestHandler):
             return reply(400, {"error": "Некорректный запрос"})
         ip = self.headers.get("X-Real-IP", self.client_address[0]).strip()[:100]
         admin = str(request.pop("admin_password", ""))
-        if action in ("add", "remove"):
+        if action in ("add", "remove", "add_local", "remove_local"):
             if login_throttled(ip):
                 return reply(429, {"error": "Слишком много попыток, повторите позже"})
             if not hmac.compare_digest(digest(admin, C["salt"]), C["hash"]):
@@ -3063,7 +3147,7 @@ class H(BaseHTTPRequestHandler):
                 subprocess.run(["sudo", "-n", "/usr/bin/systemd-run", "--unit=nut-web-ups",
                                 "--service-type=oneshot", "--collect", "--wait",
                                 "/usr/local/sbin/nut-web-maintenance.py", "ups"],
-                               capture_output=True, timeout=45, check=True)
+                               capture_output=True, timeout=150, check=True)
                 with open(os.path.join(work, "ups-result.json"), encoding="utf-8") as handle:
                     result = json.load(handle)
             except (OSError, ValueError, subprocess.SubprocessError) as exc:
@@ -3296,6 +3380,103 @@ UPSMON = Path("/etc/nut/upsmon.conf")
 UPS_BACKUPS = Path("/root/nut-ups-backup")
 UPS_REQUEST = WORK / "ups-request.json"
 UPS_RESULT = WORK / "ups-result.json"
+UPSCONF = Path("/etc/nut/ups.conf")
+NUTCONF = Path("/etc/nut/nut.conf")
+USERS = Path("/etc/nut/upsd.users")
+DRIVERS = {"usbhid-ups", "nutdrv_qx", "blazer_usb", "richcomm_usb", "tripplite_usb", "bcmxcp_usb", "riello_usb"}
+
+
+def sections(text):
+    found = {}
+    for part in re.split(r"(?m)^(?=\s*\[)", text):
+        head = re.match(r"\s*\[([^\]]+)\]", part)
+        if head:
+            found[head[1]] = dict((k, v.lower()) for k, v in re.findall(r'(?m)^\s*(\w+)\s*=\s*"?([^"\n#]*?)"?\s*$', part))
+    return found
+
+
+def scan():
+    out = subprocess.run(["nut-scanner", "-U", "-q"], capture_output=True, text=True, timeout=40).stdout
+    used = {(c.get("vendorid"), c.get("productid")) for c in sections(UPSCONF.read_text(encoding="utf-8")).values()}
+    devices = []
+    for cfg in sections(out).values():
+        vendor, product = cfg.get("vendorid", ""), cfg.get("productid", "")
+        if cfg.get("driver") in DRIVERS and re.fullmatch(r"[0-9a-f]{4}", vendor) and re.fullmatch(r"[0-9a-f]{4}", product):
+            devices.append({"driver": cfg["driver"], "vendorid": vendor, "productid": product,
+                            "product": cfg.get("product", "")[:60], "used": (vendor, product) in used})
+    return devices
+
+
+def reload_drivers(name=None):
+    subprocess.run(["systemctl", "restart", "nut-driver-enumerator"], check=True, timeout=30)
+    if name:
+        subprocess.run(["systemctl", "restart", "nut-driver@" + name], check=True, timeout=30)
+    subprocess.run(["systemctl", "restart", "nut-server"], check=True, timeout=20)
+    if name:
+        for _ in range(10):
+            if not subprocess.run(["upsc", name + "@localhost", "ups.status"], capture_output=True, timeout=5).returncode:
+                break
+            time.sleep(2)
+        else:
+            raise subprocess.SubprocessError("driver")
+    restart_monitor()
+
+
+def local_login():
+    for line in UPSMON.read_text(encoding="utf-8").splitlines():
+        fields = line.split()
+        if len(fields) >= 5 and fields[0] == "MONITOR" and not is_remote(fields[1]):
+            return fields[3], fields[4], None
+    text = USERS.read_text(encoding="utf-8")
+    block = re.search(r'(?ms)^\s*\[monuser\](.*?)(?=^\s*\[|\Z)', text)
+    if block:
+        found = re.search(r'(?m)^\s*password\s*=\s*"?([A-Za-z0-9._-]+)"?\s*$', block[1])
+        if not found:
+            raise ValueError("Не удалось прочитать пароль monuser")
+        return "monuser", found[1], None
+    password = secrets.token_hex(16)
+    return "monuser", password, text + f"\n[monuser]\n    password = {password}\n    upsmon secondary\n"
+
+
+def local_action(request):
+    action = request.get("action")
+    text = UPSCONF.read_text(encoding="utf-8")
+    if action == "scan":
+        return {"devices": scan(), "local": [n for n in sections(text) if f"[{n}]\n# nut-panel" in text]}
+    name = check_field(request.get("name"), r"[A-Za-z0-9_-]{1,32}", "имя ИБП")
+    target = name + "@localhost"
+    if action == "remove_local":
+        if f"[{name}]\n# nut-panel" not in text:
+            raise ValueError("Через панель удаляются только добавленные ею ИБП")
+        changes = {UPSCONF: re.sub(rf"(?ms)^\[{name}\]\n# nut-panel.*?(?=^\s*\[|\Z)", "", text)}
+        for path in (HOSTS, UPSMON):
+            lines = path.read_text(encoding="utf-8").splitlines(True)
+            changes[path] = "".join(l for l in lines if l.split()[:2] != ["MONITOR", target])
+        apply_change(changes, reload_drivers, reload_drivers)
+        return {"message": "Удалён " + target}
+    if not re.search(r'(?m)^\s*MODE\s*=\s*"?(standalone|netserver)', NUTCONF.read_text(encoding="utf-8")):
+        raise ValueError("В nut.conf нужен MODE=standalone или netserver")
+    if name in sections(text) or any(t == target for p in (HOSTS, UPSMON) for t, _ in monitored(p)):
+        raise ValueError("Это имя уже занято")
+    title = check_field(request.get("title"), r'[^"\\#\x00-\x1f\x7f\x85\u2028\u2029]{1,60}', "название")
+    subdriver = check_field(request.get("subdriver", ""), r"(cypress)?", "subdriver")
+    device = next((d for d in scan() if (d["vendorid"], d["productid"]) == (request.get("vendorid"), request.get("productid"))), None)
+    if not device:
+        raise ValueError("Устройство не найдено")
+    if device["used"]:
+        raise ValueError("Такое устройство уже настроено; одинаковые ИБП добавьте вручную")
+    block = (f"[{name}]\n# nut-panel\n    driver = {device['driver']}\n    port = auto\n"
+             f"    vendorid = {device['vendorid']}\n    productid = {device['productid']}\n")
+    if subdriver and device["driver"] == "nutdrv_qx":
+        block += "    subdriver = cypress\n"
+    user, password, users = local_login()
+    changes = {UPSCONF: text.rstrip("\n") + "\n\n" + block}
+    if users:
+        changes[USERS] = users
+    for path, line in ((HOSTS, f'MONITOR {target} "{title}"'), (UPSMON, f"MONITOR {target} 0 {user} {password} secondary")):
+        changes[path] = path.read_text(encoding="utf-8").rstrip("\n") + "\n" + line + "\n"
+    apply_change(changes, lambda: reload_drivers(name), reload_drivers)
+    return {"message": "Подключён " + target}
 
 
 def monitored(path):
@@ -3337,7 +3518,7 @@ def restart_monitor():
     subprocess.run(["systemctl", "is-active", "--quiet", "nut-monitor"], check=True, timeout=5)
 
 
-def apply_change(changes):
+def apply_change(changes, restart=None, undo=None):
     UPS_BACKUPS.mkdir(mode=0o700, exist_ok=True)
     saved = Path(tempfile.mkdtemp(prefix=time.strftime("%Y%m%d-%H%M%S-"), dir=UPS_BACKUPS))
     old = {path: path.read_text(encoding="utf-8") for path in changes}
@@ -3346,16 +3527,21 @@ def apply_change(changes):
     try:
         for path, text in changes.items():
             replace_file(path, text)
-        restart_monitor()
+        (restart or restart_monitor)()
     except (OSError, subprocess.SubprocessError) as exc:
         for path, text in old.items():
             replace_file(path, text)
-        subprocess.run(["systemctl", "restart", "nut-monitor"], check=False, timeout=20)
-        raise ValueError("nut-monitor не запустился, изменения отменены") from exc
+        try:
+            (undo or restart_monitor)()
+        except (OSError, subprocess.SubprocessError):
+            pass
+        raise ValueError("Службы NUT не запустились, изменения отменены") from exc
 
 
 def ups_action(request):
     action = request.get("action")
+    if action in ("scan", "add_local", "remove_local"):
+        return local_action(request)
     if action == "list":
         return {"items": [t for t, _ in monitored(HOSTS) if is_remote(t)]}
     if action not in ("test", "add", "remove"):
@@ -3405,7 +3591,7 @@ def run_ups_request():
             request = json.loads(handle.read(4096))
         UPS_REQUEST.unlink()
         result = {"ok": True, **ups_action(request)}
-        if request.get("action") in ("add", "remove"):
+        if request.get("action") in ("add", "remove", "add_local", "remove_local"):
             print(time.strftime("%F %T"), "UPS", request["action"], request.get("name"), request.get("host"),
                   "from", request.get("ip"), flush=True)
     except ValueError as exc:
@@ -3652,7 +3838,7 @@ fi
 cat > /etc/nginx/nut-maintenance-locations.conf <<'NGX_MAINTENANCE'
 location = /nut-maintenance { proxy_pass http://127.0.0.1:8099; }
 location = /nut-backup { proxy_pass http://127.0.0.1:8099; proxy_read_timeout 180s; }
-location = /nut-ups { proxy_pass http://127.0.0.1:8099; proxy_set_header X-Real-IP $remote_addr; proxy_read_timeout 60s; }
+location = /nut-ups { proxy_pass http://127.0.0.1:8099; proxy_set_header X-Real-IP $remote_addr; proxy_read_timeout 160s; }
 location = /nut-restore {
     client_max_body_size 128m;
     proxy_request_buffering off;
