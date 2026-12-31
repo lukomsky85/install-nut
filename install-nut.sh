@@ -3,7 +3,7 @@
 set -euo pipefail
 [ "$EUID" -eq 0 ] || { echo "Запустите через sudo"; exit 1; }
 
-VERSION="0.9.1"
+VERSION="0.9.2"
 VERSION_FILE=/etc/nut/web-dashboard-version
 
 usage() {
@@ -3110,7 +3110,7 @@ def verify_container(source, destination, key_path=KEY_FILE):
 
 
 def safe_extract(payload, destination):
-    """Запрещает ссылки, специальные файлы, traversal и tar-бомбы."""
+    """Запрещает ссылки и traversal; сохраняет владельцев и обычные права файлов."""
     with tarfile.open(payload, "r:gz") as archive:
         members = archive.getmembers()
         if len(members) > MAX_FILES:
@@ -3125,11 +3125,17 @@ def safe_extract(payload, destination):
             total += member.size
             if total > MAX_UNPACKED:
                 raise RuntimeError("Распакованный архив превышает 256 МиБ")
-        if hasattr(tarfile, "data_filter"):
-            archive.extractall(destination, filter="data")
+        if hasattr(tarfile, "tar_filter"):
+            archive.extractall(destination, filter="tar")
         else:
-            # Для старых Python все member уже проверены выше; ссылки запрещены.
+            # Все member уже проверены выше; ссылки и специальные файлы запрещены.
             archive.extractall(destination)
+        # Подписанный архив этого сервера должен сохранять root:nut и group-read:
+        # иначе upsd не сможет прочитать upsd.users/upsd.conf. Special bits запрещаем.
+        for member in reversed(members):
+            target = destination.joinpath(*PurePosixPath(member.name).parts)
+            mode = 0o755 if member.mode is None else member.mode
+            os.chmod(target, mode & 0o777)
 
 
 def run_installer(action, source):
