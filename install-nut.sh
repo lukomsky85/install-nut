@@ -3,7 +3,7 @@
 set -euo pipefail
 [ "$EUID" -eq 0 ] || { echo "Запустите через sudo"; exit 1; }
 
-VERSION="0.6.1"
+VERSION="0.7.0"
 VERSION_FILE=/etc/nut/web-dashboard-version
 
 usage() {
@@ -47,7 +47,7 @@ check_dashboard() {
   if python3 - <<'PY'
 import ast
 from pathlib import Path
-for path in ("/usr/local/bin/nut-login.py", "/usr/local/bin/nut-log.py", "/usr/local/bin/nut-metrics.py", "/usr/local/bin/nut-notify.py"):
+for path in ("/usr/local/bin/nut-login.py", "/usr/local/bin/nut-log.py", "/usr/local/bin/nut-metrics.py", "/usr/local/bin/nut-notify.py", "/usr/local/sbin/nut-web-maintenance.py"):
     ast.parse(Path(path).read_text(), filename=path)
 PY
   then
@@ -486,6 +486,14 @@ footer a{color:var(--muted)}
 .delivery-status{font-weight:600}
 .delivery-status.sent{color:#3df5b0}.delivery-status.failed{color:#ff5d6c}.delivery-status.pending{color:#ffc247}.delivery-status.skipped{color:#86a6bd}
 #live-status{display:block;margin-top:6px}
+.maintenance-note{color:var(--muted);font-size:13px;max-width:760px}
+.maintenance-actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:16px}
+.maintenance-button{border:1px solid var(--line);border-radius:10px;padding:10px 16px;background:#0a1b2a;color:var(--text);font:inherit;cursor:pointer}
+.maintenance-button:hover,.maintenance-button:focus-visible{border-color:var(--c);outline:none}
+.maintenance-button:disabled{opacity:.55;cursor:wait}
+.maintenance-button.restore{border-color:#80652d}
+.maintenance-status{min-height:20px;margin-top:12px;color:var(--muted);font-size:13px;overflow-wrap:anywhere}
+.maintenance-status.error{color:#ff5d6c}.maintenance-status.success{color:#3df5b0}
 @media(max-width:600px){
  body{padding:12px}
  main{width:100%}
@@ -859,7 +867,63 @@ function setupJournal(){
   filter.addEventListener('change',drawDeliveries);load();
   return load;
 }
+function setupMaintenance(){
+  if(!document.getElementById('node-list'))return;
+  var section=document.createElement('section');section.className='panel maintenance-panel';section.id='maintenance';
+  section.innerHTML='<div class="section-title"><h2>Резервное копирование</h2><span>Конфигурация и история</span></div>'+
+    '<p class="maintenance-note">Архив содержит пароли и токены — храните его как секрет. Восстановление возможно только из подписанного архива этого сервера и перезапустит службы панели.</p>'+
+    '<div class="maintenance-actions"><button type="button" class="maintenance-button" id="backup-now">Скачать резервную копию</button><button type="button" class="maintenance-button restore" id="restore-now">Восстановить из архива</button><input id="restore-file" type="file" accept=".nutbackup,application/octet-stream" hidden></div>'+
+    '<div class="maintenance-status" id="maintenance-status" role="status" aria-live="polite"></div>';
+  document.querySelector('main').insertBefore(section,document.querySelector('footer'));
+  var backup=section.querySelector('#backup-now'),restore=section.querySelector('#restore-now'),file=section.querySelector('#restore-file'),status=section.querySelector('#maintenance-status');
+  function busy(value){backup.disabled=value;restore.disabled=value}
+  function show(text,kind){status.textContent=text;status.className='maintenance-status '+(kind||'')}
+  function token(){return fetch('/nut-maintenance',{cache:'no-store'}).then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json()}).then(function(p){return p.csrf})}
+  function error(err){console.error(err);show('Операция не выполнена. Проверьте журнал nut-login и состояние служб.','error');busy(false)}
+  backup.addEventListener('click',function(){
+    busy(true);show('Создаю согласованный архив…');
+    token().then(function(csrf){return fetch('/nut-backup',{method:'POST',headers:{'X-NUT-CSRF':csrf}})}).then(function(r){
+      if(!r.ok)throw new Error('HTTP '+r.status);
+      var disposition=r.headers.get('Content-Disposition')||'',match=disposition.match(/filename="([^"]+)"/);
+      return r.blob().then(function(blob){return {blob:blob,name:match?match[1]:'nut-backup.nutbackup'}});
+    }).then(function(result){
+      var url=URL.createObjectURL(result.blob),link=document.createElement('a');link.href=url;link.download=result.name;document.body.appendChild(link);link.click();link.remove();
+      setTimeout(function(){URL.revokeObjectURL(url)},1000);show('Архив создан и передан браузеру. Сохраните его в защищённом месте.','success');busy(false);
+    }).catch(error);
+  });
+  restore.addEventListener('click',function(){file.click()});
+  file.addEventListener('change',function(){
+    var selected=file.files[0];if(!selected)return;
+    if(!window.confirm('Восстановить конфигурацию и историю из «'+selected.name+'»? Текущее состояние будет сохранено в pre-restore-копии, а службы перезапущены.')){file.value='';return}
+    busy(true);show('Загружаю и проверяю архив…');
+    token().then(function(csrf){return fetch('/nut-restore',{method:'POST',headers:{'X-NUT-CSRF':csrf,'Content-Type':'application/octet-stream'},body:selected})}).then(function(r){
+      if(!r.ok)throw new Error('HTTP '+r.status);return r.json();
+    }).then(function(){
+      var attempts=0;show('Восстановление запущено. Панель временно может быть недоступна…');
+      function poll(){
+        attempts++;
+        fetch('/nut-maintenance',{cache:'no-store'}).then(function(r){
+          if(r.status===401){location.assign('/');return null}
+          if(!r.ok)throw new Error('HTTP '+r.status);return r.json();
+        }).then(function(payload){
+          if(!payload)return;
+          var state=payload.status||{};
+          if(state.state==='error'){show('Ошибка восстановления: '+(state.message||'подробности в журнале'),'error');busy(false);return}
+          if(state.state==='success'){show('Восстановление завершено. Открываю панель…','success');setTimeout(function(){location.assign('/')},1500);return}
+          if(attempts>=100){show('Восстановление выполняется дольше обычного. Проверьте systemctl status nut-web-restore.','error');busy(false);return}
+          setTimeout(poll,3000);
+        }).catch(function(){
+          if(attempts>=100){show('Нет ответа от панели. Проверьте systemctl status nut-web-restore.','error');busy(false);return}
+          setTimeout(poll,3000);
+        });
+      }
+      setTimeout(poll,2000);
+    }).catch(error);
+    file.value='';
+  });
+}
 var journalReload=setupJournal();
+setupMaintenance();
 function refreshAll(){
   refreshCurrent();
   document.querySelectorAll('.ups[data-ups]').forEach(function(u){if(u.historyReload)u.historyReload()});
@@ -973,6 +1037,14 @@ footer a{color:var(--muted)}
 .delivery-status{font-weight:600}
 .delivery-status.sent{color:#3df5b0}.delivery-status.failed{color:#ff5d6c}.delivery-status.pending{color:#ffc247}.delivery-status.skipped{color:#86a6bd}
 #live-status{display:block;margin-top:6px}
+.maintenance-note{color:var(--muted);font-size:13px;max-width:760px}
+.maintenance-actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:16px}
+.maintenance-button{border:1px solid var(--line);border-radius:10px;padding:10px 16px;background:#0a1b2a;color:var(--text);font:inherit;cursor:pointer}
+.maintenance-button:hover,.maintenance-button:focus-visible{border-color:var(--c);outline:none}
+.maintenance-button:disabled{opacity:.55;cursor:wait}
+.maintenance-button.restore{border-color:#80652d}
+.maintenance-status{min-height:20px;margin-top:12px;color:var(--muted);font-size:13px;overflow-wrap:anywhere}
+.maintenance-status.error{color:#ff5d6c}.maintenance-status.success{color:#3df5b0}
 @media(max-width:600px){
  body{padding:12px}
  main{width:100%}
@@ -1369,7 +1441,63 @@ function setupJournal(){
   filter.addEventListener('change',drawDeliveries);load();
   return load;
 }
+function setupMaintenance(){
+  if(!document.getElementById('node-list'))return;
+  var section=document.createElement('section');section.className='panel maintenance-panel';section.id='maintenance';
+  section.innerHTML='<div class="section-title"><h2>Резервное копирование</h2><span>Конфигурация и история</span></div>'+
+    '<p class="maintenance-note">Архив содержит пароли и токены — храните его как секрет. Восстановление возможно только из подписанного архива этого сервера и перезапустит службы панели.</p>'+
+    '<div class="maintenance-actions"><button type="button" class="maintenance-button" id="backup-now">Скачать резервную копию</button><button type="button" class="maintenance-button restore" id="restore-now">Восстановить из архива</button><input id="restore-file" type="file" accept=".nutbackup,application/octet-stream" hidden></div>'+
+    '<div class="maintenance-status" id="maintenance-status" role="status" aria-live="polite"></div>';
+  document.querySelector('main').insertBefore(section,document.querySelector('footer'));
+  var backup=section.querySelector('#backup-now'),restore=section.querySelector('#restore-now'),file=section.querySelector('#restore-file'),status=section.querySelector('#maintenance-status');
+  function busy(value){backup.disabled=value;restore.disabled=value}
+  function show(text,kind){status.textContent=text;status.className='maintenance-status '+(kind||'')}
+  function token(){return fetch('/nut-maintenance',{cache:'no-store'}).then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json()}).then(function(p){return p.csrf})}
+  function error(err){console.error(err);show('Операция не выполнена. Проверьте журнал nut-login и состояние служб.','error');busy(false)}
+  backup.addEventListener('click',function(){
+    busy(true);show('Создаю согласованный архив…');
+    token().then(function(csrf){return fetch('/nut-backup',{method:'POST',headers:{'X-NUT-CSRF':csrf}})}).then(function(r){
+      if(!r.ok)throw new Error('HTTP '+r.status);
+      var disposition=r.headers.get('Content-Disposition')||'',match=disposition.match(/filename="([^"]+)"/);
+      return r.blob().then(function(blob){return {blob:blob,name:match?match[1]:'nut-backup.nutbackup'}});
+    }).then(function(result){
+      var url=URL.createObjectURL(result.blob),link=document.createElement('a');link.href=url;link.download=result.name;document.body.appendChild(link);link.click();link.remove();
+      setTimeout(function(){URL.revokeObjectURL(url)},1000);show('Архив создан и передан браузеру. Сохраните его в защищённом месте.','success');busy(false);
+    }).catch(error);
+  });
+  restore.addEventListener('click',function(){file.click()});
+  file.addEventListener('change',function(){
+    var selected=file.files[0];if(!selected)return;
+    if(!window.confirm('Восстановить конфигурацию и историю из «'+selected.name+'»? Текущее состояние будет сохранено в pre-restore-копии, а службы перезапущены.')){file.value='';return}
+    busy(true);show('Загружаю и проверяю архив…');
+    token().then(function(csrf){return fetch('/nut-restore',{method:'POST',headers:{'X-NUT-CSRF':csrf,'Content-Type':'application/octet-stream'},body:selected})}).then(function(r){
+      if(!r.ok)throw new Error('HTTP '+r.status);return r.json();
+    }).then(function(){
+      var attempts=0;show('Восстановление запущено. Панель временно может быть недоступна…');
+      function poll(){
+        attempts++;
+        fetch('/nut-maintenance',{cache:'no-store'}).then(function(r){
+          if(r.status===401){location.assign('/');return null}
+          if(!r.ok)throw new Error('HTTP '+r.status);return r.json();
+        }).then(function(payload){
+          if(!payload)return;
+          var state=payload.status||{};
+          if(state.state==='error'){show('Ошибка восстановления: '+(state.message||'подробности в журнале'),'error');busy(false);return}
+          if(state.state==='success'){show('Восстановление завершено. Открываю панель…','success');setTimeout(function(){location.assign('/')},1500);return}
+          if(attempts>=100){show('Восстановление выполняется дольше обычного. Проверьте systemctl status nut-web-restore.','error');busy(false);return}
+          setTimeout(poll,3000);
+        }).catch(function(){
+          if(attempts>=100){show('Нет ответа от панели. Проверьте systemctl status nut-web-restore.','error');busy(false);return}
+          setTimeout(poll,3000);
+        });
+      }
+      setTimeout(poll,2000);
+    }).catch(error);
+    file.value='';
+  });
+}
 var journalReload=setupJournal();
+setupMaintenance();
 function refreshAll(){
   refreshCurrent();
   document.querySelectorAll('.ups[data-ups]').forEach(function(u){if(u.historyReload)u.historyReload()});
@@ -2017,7 +2145,7 @@ if __name__ == "__main__" and len(sys.argv) == 3:
 LOG
 cat > /usr/local/bin/nut-login.py <<'LOGIN'
 #!/usr/bin/env python3
-import base64, getpass, hashlib, hmac, json, os, secrets, sqlite3, sys, time
+import base64, getpass, hashlib, hmac, json, os, secrets, sqlite3, subprocess, sys, tempfile, time
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs
@@ -2217,7 +2345,7 @@ p{color:#ff5d6c;text-align:center;margin:14px 0 0}
 
 class H(BaseHTTPRequestHandler):
     def send(self, code, body="", headers=(), content_type="text/html; charset=utf-8"):
-        data = body.encode()
+        data = body if isinstance(body, bytes) else body.encode()
         self.send_response(code)
         for k, v in headers:
             self.send_header(k, v)
@@ -2234,12 +2362,104 @@ class H(BaseHTTPRequestHandler):
         except Exception:
             return False
 
+    def csrf_token(self):
+        if not self.valid():
+            return None
+        exp = SimpleCookie(self.headers.get("Cookie", ""))["nut"].value.split(".")[0]
+        return hmac.new(bytes.fromhex(C["key"]), ("maintenance:" + exp).encode(), "sha256").hexdigest()
+
+    def maintenance_authorized(self):
+        token = self.csrf_token()
+        supplied = self.headers.get("X-NUT-CSRF", "")
+        return bool(token and supplied and hmac.compare_digest(token, supplied))
+
+    def maintenance_state(self):
+        try:
+            with open("/var/lib/nut-maintenance/status.json", encoding="utf-8") as handle:
+                state = json.load(handle)
+            if isinstance(state, dict) and state.get("state") in ("running", "success", "error"):
+                return state
+        except (OSError, ValueError, TypeError):
+            pass
+        return {"state": "idle"}
+
+    def backup_archive(self):
+        if not self.maintenance_authorized():
+            return self.send(403, json.dumps({"error": "Недействительный CSRF-токен"}), content_type="application/json; charset=utf-8")
+        try:
+            result = subprocess.run(
+                ["sudo", "-n", "/usr/local/sbin/nut-web-maintenance.py", "backup"],
+                capture_output=True, text=True, timeout=180,
+            )
+            if result.returncode:
+                raise RuntimeError(result.stderr[-1000:])
+            path = "/var/lib/nut-maintenance/nut-backup.nutbackup"
+            with open(path, "rb") as handle:
+                data = handle.read()
+            os.unlink(path)
+        except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
+            print(f"Backup через панель не выполнен: {exc}", file=sys.stderr, flush=True)
+            return self.send(500, json.dumps({"error": "Не удалось создать архив"}), content_type="application/json; charset=utf-8")
+        filename = time.strftime("nut-backup-%Y%m%d-%H%M%S.nutbackup")
+        self.send(200, data, headers=[("Content-Disposition", f'attachment; filename="{filename}"')], content_type="application/octet-stream")
+
+    def restore_archive(self):
+        if not self.maintenance_authorized():
+            return self.send(403, json.dumps({"error": "Недействительный CSRF-токен"}), content_type="application/json; charset=utf-8")
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            size = 0
+        if size < 80 or size > 128 * 1024 * 1024:
+            return self.send(413, json.dumps({"error": "Размер архива должен быть от 80 байт до 128 МиБ"}), content_type="application/json; charset=utf-8")
+        work = "/var/lib/nut-maintenance"
+        target = os.path.join(work, "restore-upload.nutbackup")
+        temporary = None
+        try:
+            remaining = size
+            with tempfile.NamedTemporaryFile(dir=work, prefix=".restore-", delete=False) as handle:
+                temporary = handle.name
+                while remaining:
+                    chunk = self.rfile.read(min(65536, remaining))
+                    if not chunk:
+                        raise OSError("Загрузка архива оборвалась")
+                    handle.write(chunk)
+                    remaining -= len(chunk)
+            os.chmod(temporary, 0o600)
+            os.replace(temporary, target)
+            temporary = None
+            # Не позволяем опросу увидеть success от предыдущей операции до запуска helper.
+            try:
+                os.unlink(os.path.join(work, "status.json"))
+            except FileNotFoundError:
+                pass
+            result = subprocess.run([
+                "sudo", "-n", "/usr/bin/systemd-run", "--unit=nut-web-restore",
+                "--service-type=oneshot", "--collect", "/usr/local/sbin/nut-web-maintenance.py", "restore",
+            ], capture_output=True, text=True, timeout=15)
+            if result.returncode:
+                raise RuntimeError(result.stderr[-1000:])
+        except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
+            print(f"Restore через панель не запущен: {exc}", file=sys.stderr, flush=True)
+            for path in (temporary, target):
+                if path:
+                    try:
+                        os.unlink(path)
+                    except OSError:
+                        pass
+            return self.send(500, json.dumps({"error": "Не удалось запустить восстановление"}), content_type="application/json; charset=utf-8")
+        self.send(202, json.dumps({"status": "started"}), content_type="application/json; charset=utf-8")
+
     def do_GET(self):
         if self.path == "/healthz":
             self.send(200, json.dumps({"status": "ok", "time": int(time.time())}),
                       content_type="application/json; charset=utf-8")
         elif self.path == "/auth":
             self.send(200 if self.valid() else 401)
+        elif self.path == "/nut-maintenance":
+            if not self.valid():
+                return self.send(401)
+            self.send(200, json.dumps({"csrf": self.csrf_token(), "status": self.maintenance_state()}), content_type="application/json; charset=utf-8")
         elif self.path == "/nut-logout":
             self.send(303, headers=[("Location", "/nut-login"), ("Set-Cookie", "nut=; Max-Age=0; Path=/; HttpOnly; SameSite=Strict; Secure")])
         elif self.path.startswith("/nut-history?"):
@@ -2307,6 +2527,12 @@ class H(BaseHTTPRequestHandler):
             self.send(200, PAGE.replace("ERR", ""))
 
     def do_POST(self):
+        if self.path == "/nut-backup":
+            return self.backup_archive()
+        if self.path == "/nut-restore":
+            return self.restore_archive()
+        if self.path != "/nut-login":
+            return self.send(404, "Not found", content_type="text/plain; charset=utf-8")
         size = min(int(self.headers.get("Content-Length", 0)), 4096)
         q = parse_qs(self.rfile.read(size).decode(errors="ignore"))
         user, pw = q.get("user", [""])[0], q.get("password", [""])[0]
@@ -2331,6 +2557,211 @@ def main():
 if __name__ == "__main__":
     main()
 LOGIN
+cat > /usr/local/sbin/nut-web-maintenance.py <<'MAINTENANCE_PY'
+#!/usr/bin/env python3
+"""Root helper: только подписанные резервные копии панели NUT."""
+import fcntl
+import hashlib
+import hmac
+import json
+import os
+import secrets
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+from pathlib import Path, PurePosixPath
+
+WORK = Path("/var/lib/nut-maintenance")
+KEY_FILE = Path("/etc/nut/maintenance.key")
+INSTALLER = Path("/usr/local/sbin/nut-dashboard-installer")
+DOWNLOAD = WORK / "nut-backup.nutbackup"
+UPLOAD = WORK / "restore-upload.nutbackup"
+STATUS = WORK / "status.json"
+MAGIC = b"NUTWEB1\n"
+MAX_FILES = 4000
+MAX_UNPACKED = 256 * 1024 * 1024
+
+
+def write_status(state, message=""):
+    temporary = WORK / f".status-{os.getpid()}.tmp"
+    with open(temporary, "w", encoding="utf-8") as handle:
+        json.dump({"state": state, "message": message[:1000], "ts": int(time.time())}, handle, ensure_ascii=False)
+    os.chmod(temporary, 0o640)
+    os.replace(temporary, STATUS)
+
+
+def read_key(path=KEY_FILE):
+    path = Path(path)
+    try:
+        key = path.read_bytes()
+    except FileNotFoundError:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        key = secrets.token_bytes(32)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(key)
+    if len(key) < 32:
+        raise RuntimeError(f"Некорректный ключ подписи: {path}")
+    return key
+
+
+def write_container(payload, destination, key_path=KEY_FILE):
+    """Упаковывает tar.gz с HMAC, не раскрывая ключ веб-процессу."""
+    destination = Path(destination)
+    digest = hmac.new(read_key(key_path), digestmod=hashlib.sha256)
+    with open(payload, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    temporary = destination.with_name(f".{destination.name}.{os.getpid()}.tmp")
+    try:
+        with open(temporary, "wb") as target, open(payload, "rb") as source:
+            target.write(MAGIC + digest.hexdigest().encode("ascii") + b"\n")
+            shutil.copyfileobj(source, target, 1024 * 1024)
+        os.chmod(temporary, 0o640)
+        os.replace(temporary, destination)
+    finally:
+        if temporary.exists():
+            temporary.unlink()
+
+
+def verify_container(source, destination, key_path=KEY_FILE):
+    """Проверяет HMAC и выписывает только tar.gz payload."""
+    digest = hmac.new(read_key(key_path), digestmod=hashlib.sha256)
+    temporary = Path(str(destination) + f".{os.getpid()}.tmp")
+    try:
+        with open(source, "rb") as handle, open(temporary, "wb") as target:
+            header = handle.read(len(MAGIC) + 65)
+            expected = MAGIC
+            if not header.startswith(expected) or len(header) != len(expected) + 65 or not header.endswith(b"\n"):
+                raise RuntimeError("Это не архив панели NUT")
+            signature = header[len(MAGIC):-1]
+            try:
+                signature.decode("ascii")
+                bytes.fromhex(signature.decode("ascii"))
+            except (UnicodeError, ValueError) as exc:
+                raise RuntimeError("Некорректная подпись архива") from exc
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+                target.write(chunk)
+            if not hmac.compare_digest(signature.decode("ascii"), digest.hexdigest()):
+                raise RuntimeError("Подпись архива не совпадает; файл изменён или создан другим сервером")
+        os.chmod(temporary, 0o600)
+        os.replace(temporary, destination)
+    finally:
+        if temporary.exists():
+            temporary.unlink()
+
+
+def safe_extract(payload, destination):
+    """Запрещает ссылки, специальные файлы, traversal и tar-бомбы."""
+    with tarfile.open(payload, "r:gz") as archive:
+        members = archive.getmembers()
+        if len(members) > MAX_FILES:
+            raise RuntimeError("Слишком много файлов в архиве")
+        total = 0
+        for member in members:
+            name = PurePosixPath(member.name)
+            if not member.name or name.is_absolute() or ".." in name.parts:
+                raise RuntimeError("Небезопасный путь в архиве")
+            if not (member.isfile() or member.isdir()):
+                raise RuntimeError("Ссылки и специальные файлы в архиве запрещены")
+            total += member.size
+            if total > MAX_UNPACKED:
+                raise RuntimeError("Распакованный архив превышает 256 МиБ")
+        if hasattr(tarfile, "data_filter"):
+            archive.extractall(destination, filter="data")
+        else:
+            # Для старых Python все member уже проверены выше; ссылки запрещены.
+            archive.extractall(destination)
+
+
+def run_installer(action, source):
+    log_path = "/var/log/nut-web-maintenance.log"
+    with open(log_path, "ab", buffering=0) as log:
+        result = subprocess.run(
+            [str(INSTALLER), action, str(source)],
+            stdout=log, stderr=subprocess.STDOUT, timeout=300, check=False,
+        )
+    os.chmod(log_path, 0o600)
+    if result.returncode:
+        raise RuntimeError(f"Установщик {action} завершился с кодом {result.returncode}; см. {log_path}")
+
+
+def create_signed_backup():
+    temporary = Path(tempfile.mkdtemp(prefix="nut-web-backup-", dir="/root"))
+    try:
+        source = temporary / "source"
+        run_installer("backup", source)
+        # Ключ подписи не покидает сервер: иначе скачанный архив позволил бы подделывать новые.
+        (source / "nut" / "maintenance.key").unlink(missing_ok=True)
+        payload = temporary / "payload.tar.gz"
+        with tarfile.open(payload, "w:gz") as archive:
+            archive.dereference = True
+            for child in source.iterdir():
+                archive.add(child, arcname=child.name, recursive=True)
+        write_container(payload, DOWNLOAD)
+    finally:
+        shutil.rmtree(temporary, ignore_errors=True)
+
+
+def restore_signed_backup():
+    if not UPLOAD.is_file():
+        raise RuntimeError("Загруженный архив не найден")
+    temporary = Path(tempfile.mkdtemp(prefix="nut-web-restore-", dir="/root"))
+    try:
+        payload = temporary / "payload.tar.gz"
+        verify_container(UPLOAD, payload)
+        source = temporary / "source"
+        source.mkdir()
+        safe_extract(payload, source)
+        if not (source / "manifest.txt").is_file() or not (source / "nut-history").is_dir():
+            raise RuntimeError("В архиве отсутствует manifest.txt или nut-history")
+        run_installer("restore", source)
+        try:
+            UPLOAD.unlink()
+        except FileNotFoundError:
+            pass
+    finally:
+        shutil.rmtree(temporary, ignore_errors=True)
+
+
+def main():
+    if os.geteuid() != 0 or len(sys.argv) != 2 or sys.argv[1] not in ("backup", "restore"):
+        raise SystemExit("Запуск только root: backup или restore")
+    action = sys.argv[1]
+    WORK.mkdir(parents=True, exist_ok=True)
+    os.chmod(WORK, 0o2770)
+    with open(WORK / ".lock", "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise RuntimeError("Другая операция резервного копирования уже выполняется") from exc
+        write_status("running", "Создание архива" if action == "backup" else "Восстановление")
+        try:
+            if action == "backup":
+                create_signed_backup()
+                write_status("success", "Архив создан")
+            else:
+                restore_signed_backup()
+                write_status("success", "Восстановление завершено")
+        except Exception as exc:
+            write_status("error", str(exc))
+            raise
+
+
+if __name__ == "__main__":
+    main()
+MAINTENANCE_PY
+install -m 755 "$0" /usr/local/sbin/nut-dashboard-installer
+chmod 755 /usr/local/sbin/nut-web-maintenance.py
+install -d -o root -g www-data -m 2770 /var/lib/nut-maintenance
+cat > /etc/sudoers.d/nut-web-maintenance <<'SUDOERS'
+www-data ALL=(root) NOPASSWD: /usr/local/sbin/nut-web-maintenance.py backup, /usr/bin/systemd-run --unit=nut-web-restore --service-type=oneshot --collect /usr/local/sbin/nut-web-maintenance.py restore
+SUDOERS
+chmod 440 /etc/sudoers.d/nut-web-maintenance
+visudo -cf /etc/sudoers.d/nut-web-maintenance
 chmod 755 /usr/local/bin/nut-telegram.sh /usr/local/bin/nut-log.py /usr/local/bin/nut-metrics.py /usr/local/bin/nut-notify.py
 install -d -o nut -g www-data -m 2750 /var/lib/nut-history
 for f in /var/lib/nut-history/*.db /var/lib/nut-history/*.db-wal /var/lib/nut-history/*.db-shm; do
@@ -2405,6 +2836,7 @@ cat > "$N" <<'NGX'
 server {
     listen __PORT__;
     server_name _;
+    include /etc/nginx/nut-maintenance-locations.conf;
     location = /nut-auth {
         internal;
         proxy_pass http://127.0.0.1:8099/auth;
@@ -2454,6 +2886,20 @@ server {
 NGX
   sed -i "s/__PORT__/$PORT/" "$N"
   ln -sf "$N" /etc/nginx/sites-enabled/nut
+fi
+
+# Маршруты обслуживания; сессия и CSRF проверяются nut-login.py.
+cat > /etc/nginx/nut-maintenance-locations.conf <<'NGX_MAINTENANCE'
+location = /nut-maintenance { proxy_pass http://127.0.0.1:8099; }
+location = /nut-backup { proxy_pass http://127.0.0.1:8099; proxy_read_timeout 180s; }
+location = /nut-restore {
+    client_max_body_size 128m;
+    proxy_request_buffering off;
+    proxy_pass http://127.0.0.1:8099;
+}
+NGX_MAINTENANCE
+if ! grep -qF 'include /etc/nginx/nut-maintenance-locations.conf;' "$N"; then
+  sed -i '/^[[:space:]]*server_name[[:space:]]/a\    include /etc/nginx/nut-maintenance-locations.conf;' "$N"
 fi
 
 # Защитные заголовки и ограничение перебора пароля применяются и при обновлении.
