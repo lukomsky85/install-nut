@@ -3,7 +3,7 @@
 set -euo pipefail
 [ "$EUID" -eq 0 ] || { echo "Запустите через sudo"; exit 1; }
 
-VERSION="0.5.0"
+VERSION="0.6.0"
 VERSION_FILE=/etc/nut/web-dashboard-version
 
 usage() {
@@ -14,6 +14,8 @@ NUT Web Dashboard $VERSION
   sudo PORT=9090 bash install-nut.sh       Установка на другой порт
   sudo bash install-nut.sh check           Проверка без изменения файлов
   sudo bash install-nut.sh ssl             Включить HTTPS
+  sudo bash install-nut.sh backup [DIR]    Согласованная резервная копия
+  sudo bash install-nut.sh restore DIR     Восстановление из резервной копии
   sudo bash install-nut.sh node IP         Настроить удалённый узел NUT
   sudo bash install-nut.sh add UPS@IP      Добавить ИБП на главном сервере
 EOF
@@ -35,6 +37,12 @@ check_dashboard() {
       failed=1
     fi
   done
+  if command -v curl >/dev/null && curl -fsS --max-time 5 http://127.0.0.1:8099/healthz | grep -q '"status": "ok"'; then
+    echo "OK: healthcheck nut-login"
+  else
+    echo "ОШИБКА: healthcheck nut-login"
+    failed=1
+  fi
   if nginx -t; then echo "OK: конфигурация nginx"; else failed=1; fi
   if python3 - <<'PY'
 import ast
@@ -46,6 +54,30 @@ PY
     echo "OK: Python-компоненты"
   else
     echo "ОШИБКА: Python-компоненты"
+    failed=1
+  fi
+  if python3 - <<'PY'
+import os
+import sys
+bad = False
+for path in ("/etc/nut/webauth.json", "/etc/nut/telegram.conf", "/etc/nut/upsd.users"):
+    try:
+        mode = os.stat(path).st_mode & 0o777
+    except OSError as exc:
+        print(f"ОШИБКА: {path}: {exc}", file=sys.stderr)
+        bad = True
+        continue
+    if mode & 0o027:
+        print(f"ОШИБКА: {path}: небезопасные права {mode:03o}", file=sys.stderr)
+        bad = True
+    else:
+        print(f"OK: права {path}: {mode:03o}")
+sys.exit(1 if bad else 0)
+PY
+  then
+    echo "OK: права секретных конфигураций"
+  else
+    echo "ОШИБКА: проверьте права секретных конфигураций"
     failed=1
   fi
   if command -v upsc >/dev/null && upsc -l >/dev/null 2>&1; then
@@ -94,6 +126,170 @@ if [ "${1:-}" = ssl ]; then enable_ssl; exit 0; fi
 
 # ---- объединение серверов ----
 setkv() { grep -qxF "$2" "$1" || { [ -z "$(tail -c1 "$1")" ] || echo >> "$1"; echo "$2" >> "$1"; }; }
+
+# Единый SQLite online backup/restore; службы перед restore останавливаются.
+history_db_tool() {
+  local action="$1" source_dir="$2" destination_dir="$3"
+  python3 - "$action" "$source_dir" "$destination_dir" <<'BACKUP_PY'
+import json
+import os
+import shutil
+import sqlite3
+import sys
+import tempfile
+
+DB_NAMES = ("metrics.db", "events.db", "notifications.db")
+
+
+def check_db(path):
+    db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    try:
+        result = db.execute("PRAGMA integrity_check").fetchall()
+        if result != [("ok",)]:
+            raise RuntimeError(f"integrity_check {path}: {result}")
+    finally:
+        db.close()
+
+
+def backup_list(source):
+    manifest = os.path.join(source, "databases.json")
+    if os.path.exists(manifest):
+        with open(manifest, encoding="utf-8") as handle:
+            names = json.load(handle)["databases"]
+        if not isinstance(names, list) or any(name not in DB_NAMES for name in names):
+            raise RuntimeError("Некорректный databases.json")
+        return names
+    names = [name for name in DB_NAMES if os.path.exists(os.path.join(source, name))]
+    if not names:
+        raise RuntimeError("В резервной копии нет SQLite-баз")
+    return names
+
+
+def backup(source, destination):
+    os.makedirs(destination, mode=0o700, exist_ok=True)
+    names = [name for name in DB_NAMES if os.path.exists(os.path.join(source, name))]
+    for name in names:
+        source_path = os.path.join(source, name)
+        fd, temporary = tempfile.mkstemp(prefix=name + ".", dir=destination)
+        os.close(fd)
+        try:
+            source_db = sqlite3.connect(f"file:{source_path}?mode=ro", uri=True, timeout=30)
+            target_db = sqlite3.connect(temporary)
+            try:
+                source_db.execute("PRAGMA busy_timeout=30000")
+                source_db.backup(target_db)
+            finally:
+                target_db.close()
+                source_db.close()
+            check_db(temporary)
+            os.replace(temporary, os.path.join(destination, name))
+            os.chmod(os.path.join(destination, name), 0o600)
+        finally:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
+    manifest = os.path.join(destination, "databases.json")
+    with open(manifest, "w", encoding="utf-8") as handle:
+        json.dump({"format": 1, "databases": names}, handle)
+    os.chmod(manifest, 0o600)
+
+
+def restore(source, destination):
+    names = backup_list(source)
+    for name in names:
+        check_db(os.path.join(source, name))
+    os.makedirs(destination, exist_ok=True)
+    temporary_files = []
+    try:
+        for name in names:
+            fd, temporary = tempfile.mkstemp(prefix=name + ".", dir=destination)
+            os.close(fd)
+            temporary_files.append((temporary, name))
+            shutil.copyfile(os.path.join(source, name), temporary)
+            check_db(temporary)
+        for name in DB_NAMES:
+            for suffix in ("", "-wal", "-shm"):
+                try:
+                    os.unlink(os.path.join(destination, name + suffix))
+                except FileNotFoundError:
+                    pass
+        for temporary, name in temporary_files:
+            target = os.path.join(destination, name)
+            os.replace(temporary, target)
+            os.chmod(target, 0o660)
+    finally:
+        for temporary, _ in temporary_files:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
+
+
+def main():
+    action, source, destination = sys.argv[1:4]
+    if action == "backup":
+        backup(source, destination)
+    elif action == "restore":
+        restore(source, destination)
+    elif action == "verify":
+        for db_name in backup_list(source):
+            check_db(os.path.join(source, db_name))
+    else:
+        raise SystemExit("Допустимые действия: backup, restore, verify")
+
+
+if __name__ == "__main__":
+    main()
+BACKUP_PY
+}
+
+create_backup() {
+  local destination="$1"
+  [ ! -e "$destination" ] || { echo "Каталог уже существует: $destination" >&2; return 1; }
+  mkdir -p "$destination"
+  chmod 700 "$destination"
+  printf 'version=%s\ncreated=%s\nbackup_format=sqlite-online-v1\n' \
+    "$VERSION" "$(date --iso-8601=seconds)" > "$destination/manifest.txt"
+  for p in /etc/nut /etc/nginx /usr/local/bin/nut-*; do
+    [ -e "$p" ] && cp -a "$p" "$destination/"
+  done
+  history_db_tool backup /var/lib/nut-history "$destination/nut-history"
+}
+
+if [ "${1:-}" = backup ]; then
+  DEST="${2:-/root/nut-manual-backup-$(date +%Y%m%d-%H%M%S)-$$}"
+  create_backup "$DEST"
+  echo "Резервная копия создана и проверена: $DEST"
+  exit 0
+fi
+
+if [ "${1:-}" = restore ]; then
+  SRC="${2:?Укажите каталог резервной копии}"
+  [ -d "$SRC" ] && [ -f "$SRC/manifest.txt" ] && [ -d "$SRC/nut-history" ] || {
+    echo "Некорректный каталог резервной копии: $SRC" >&2; exit 1;
+  }
+  for cmd in python3 systemctl nginx; do command -v "$cmd" >/dev/null || { echo "Не найдено: $cmd"; exit 1; }; done
+  history_db_tool verify "$SRC/nut-history" /var/lib/nut-history
+  PRE="/root/nut-pre-restore-$(date +%Y%m%d-%H%M%S)-$$"
+  create_backup "$PRE"
+  echo "Текущее состояние сохранено: $PRE"
+  systemctl stop nut-monitor nut-metrics nut-login fcgiwrap.service fcgiwrap.socket 2>/dev/null || true
+  trap 'rc=$?; echo "Восстановление прервано (код $rc). Pre-restore-копия: $PRE" >&2; systemctl start fcgiwrap.socket 2>/dev/null || true; systemctl restart nut-login nut-metrics nut-monitor 2>/dev/null || true; exit "$rc"' ERR
+  [ ! -d "$SRC/nut" ] || cp -a "$SRC/nut/." /etc/nut/
+  [ ! -d "$SRC/nginx" ] || cp -a "$SRC/nginx/." /etc/nginx/
+  for p in "$SRC"/nut-*; do [ ! -f "$p" ] || cp -a "$p" /usr/local/bin/; done
+  install -d -o nut -g www-data -m 2750 /var/lib/nut-history
+  history_db_tool restore "$SRC/nut-history" /var/lib/nut-history
+  for f in /var/lib/nut-history/*.db; do
+    [ ! -e "$f" ] || { chown nut:www-data "$f"; chmod 660 "$f"; }
+  done
+  nginx -t
+  systemctl daemon-reload
+  systemctl start fcgiwrap.socket
+  systemctl restart nut-driver-enumerator nut-server nut-monitor nut-login nut-metrics
+  systemctl reload-or-restart nginx
+  check_dashboard
+  trap - ERR
+  echo "Восстановление завершено. Pre-restore-копия: $PRE"
+  exit 0
+fi
 
 if [ "${1:-}" = node ]; then
   # на удалённом сервере: sudo bash install-nut.sh node IP_ГЛАВНОГО
@@ -194,9 +390,7 @@ if [ -f "$N" ] && [ "$panel_on_port" -ne 1 ]; then
 fi
 
 BK="/root/nut-backup-$(date +%Y%m%d-%H%M%S)-$$"
-mkdir -p "$BK"
-printf 'version=%s\ncreated=%s\n' "$VERSION" "$(date --iso-8601=seconds)" > "$BK/manifest.txt"
-for p in /etc/nut /etc/nginx /usr/local/bin/nut-* /var/lib/nut-history; do [ -e "$p" ] && cp -a "$p" "$BK/"; done
+create_backup "$BK"
 trap 'rc=$?; echo "Установка прервана (код $rc). Резервная копия: $BK" >&2; exit "$rc"' ERR
 
 apt-get update
@@ -567,18 +761,34 @@ function applySample(sample,serverTime,staleAfter){
   }
   renderUps(target,state);
 }
+var currentSerial=0,currentFailures=0,lastCurrentSuccess=0;
+function markCurrentUnavailable(){
+  currentFailures++;
+  var live=document.getElementById('live-status');
+  var when=lastCurrentSuccess?new Date(lastCurrentSuccess).toLocaleTimeString('ru-RU'):'время последнего успешного обновления неизвестно';
+  if(live)live.textContent=currentFailures<2?'Ошибка автообновления; будет выполнен повтор':'Нет связи с API; данные на '+when+' могут быть устаревшими';
+  if(currentFailures<2)return;
+  document.querySelectorAll('.ups[data-ups]').forEach(function(u){
+    var state=nutClassify('OL DATASTALE','reconnect.wait',parseFloat(u.querySelector('.charge').textContent));
+    state.note='Не удалось обновить данные через API. Последнее успешное обновление: '+when+'. Показания могут быть устаревшими.';
+    renderUps(u,state);
+  });
+  document.querySelectorAll('.node-state').forEach(function(el){el.className='node-state stale';el.textContent='НЕТ ОБНОВЛЕНИЯ'});
+  updateFleetSummary(null);
+}
 function refreshCurrent(){
+  var ticket=++currentSerial;
   return fetch('/nut-history?current=1').then(function(r){
     if(!r.ok)throw new Error('HTTP '+r.status);return r.json();
   }).then(function(payload){
+    if(ticket!==currentSerial)return;
+    currentFailures=0;lastCurrentSuccess=Date.now();
     (payload.samples||[]).forEach(function(sample){applySample(sample,payload.server_time,payload.stale_after)});
     renderNodes(payload.nodes||[],payload.server_time,payload.stale_after);
     var date=document.querySelector('.date');if(date)date.textContent=new Date().toLocaleString('ru-RU');
     var live=document.getElementById('live-status');
     if(live)live.textContent='Обновлено '+new Date().toLocaleTimeString('ru-RU');
-  }).catch(function(){
-    var live=document.getElementById('live-status');if(live)live.textContent='Ошибка автообновления';
-  });
+  }).catch(function(){if(ticket===currentSerial)markCurrentUnavailable()});
 }
 function setupJournal(){
   var main=document.querySelector('main');if(!main)return null;
@@ -593,6 +803,7 @@ function setupJournal(){
   var eventsBody=section.querySelector('.events-body'),deliveryBody=section.querySelector('.delivery-body');
   var eventsStatus=section.querySelector('#events-view .chart-status'),deliveryStatus=section.querySelector('#telegram-view .chart-status');
   var filter=section.querySelector('#delivery-filter'),filterWrap=section.querySelector('#delivery-filter-wrap'),latest=[];
+  var eventsSerial=0,deliveriesSerial=0;
   var labels={sent:'Доставлено',failed:'Ошибка',pending:'Отправляется',skipped:'Пропущено'};
   function cell(row,label,value,css){
     var td=row.insertCell();td.dataset.label=label;td.textContent=value;
@@ -615,9 +826,11 @@ function setupJournal(){
     });
   }
   function loadEvents(){
+    var ticket=++eventsSerial;
     return fetch('/nut-history?journal=1&limit=100'+suffix).then(function(r){
       if(!r.ok)throw new Error('HTTP '+r.status);return r.json();
     }).then(function(payload){
+      if(ticket!==eventsSerial)return;
       var events=payload.events||[];eventsBody.textContent='';
       if(!events.length)empty(eventsBody,4);
       events.forEach(function(item){
@@ -625,13 +838,14 @@ function setupJournal(){
         cell(row,'Узел',item.node);cell(row,'ИБП',item.ups);cell(row,'Событие',item.type);
       });
       eventsStatus.hidden=true;
-    }).catch(function(){eventsStatus.hidden=false;eventsStatus.textContent='Не удалось загрузить журнал событий'});
+    }).catch(function(){if(ticket===eventsSerial){eventsStatus.hidden=false;eventsStatus.textContent='Не удалось загрузить журнал событий'}});
   }
   function loadDeliveries(){
+    var ticket=++deliveriesSerial;
     return fetch('/nut-history?telegram=1&limit=50'+suffix).then(function(r){
       if(!r.ok)throw new Error('HTTP '+r.status);return r.json();
-    }).then(function(payload){latest=payload.notifications||[];deliveryStatus.hidden=true;drawDeliveries()})
-      .catch(function(){deliveryStatus.hidden=false;deliveryStatus.textContent='Не удалось загрузить журнал Telegram'});
+    }).then(function(payload){if(ticket!==deliveriesSerial)return;latest=payload.notifications||[];deliveryStatus.hidden=true;drawDeliveries()})
+      .catch(function(){if(ticket===deliveriesSerial){deliveryStatus.hidden=false;deliveryStatus.textContent='Не удалось загрузить журнал Telegram'}});
   }
   function load(){return Promise.all([loadEvents(),loadDeliveries()])}
   section.querySelectorAll('[data-tab]').forEach(function(button){
@@ -1057,18 +1271,34 @@ function applySample(sample,serverTime,staleAfter){
   }
   renderUps(target,state);
 }
+var currentSerial=0,currentFailures=0,lastCurrentSuccess=0;
+function markCurrentUnavailable(){
+  currentFailures++;
+  var live=document.getElementById('live-status');
+  var when=lastCurrentSuccess?new Date(lastCurrentSuccess).toLocaleTimeString('ru-RU'):'время последнего успешного обновления неизвестно';
+  if(live)live.textContent=currentFailures<2?'Ошибка автообновления; будет выполнен повтор':'Нет связи с API; данные на '+when+' могут быть устаревшими';
+  if(currentFailures<2)return;
+  document.querySelectorAll('.ups[data-ups]').forEach(function(u){
+    var state=nutClassify('OL DATASTALE','reconnect.wait',parseFloat(u.querySelector('.charge').textContent));
+    state.note='Не удалось обновить данные через API. Последнее успешное обновление: '+when+'. Показания могут быть устаревшими.';
+    renderUps(u,state);
+  });
+  document.querySelectorAll('.node-state').forEach(function(el){el.className='node-state stale';el.textContent='НЕТ ОБНОВЛЕНИЯ'});
+  updateFleetSummary(null);
+}
 function refreshCurrent(){
+  var ticket=++currentSerial;
   return fetch('/nut-history?current=1').then(function(r){
     if(!r.ok)throw new Error('HTTP '+r.status);return r.json();
   }).then(function(payload){
+    if(ticket!==currentSerial)return;
+    currentFailures=0;lastCurrentSuccess=Date.now();
     (payload.samples||[]).forEach(function(sample){applySample(sample,payload.server_time,payload.stale_after)});
     renderNodes(payload.nodes||[],payload.server_time,payload.stale_after);
     var date=document.querySelector('.date');if(date)date.textContent=new Date().toLocaleString('ru-RU');
     var live=document.getElementById('live-status');
     if(live)live.textContent='Обновлено '+new Date().toLocaleTimeString('ru-RU');
-  }).catch(function(){
-    var live=document.getElementById('live-status');if(live)live.textContent='Ошибка автообновления';
-  });
+  }).catch(function(){if(ticket===currentSerial)markCurrentUnavailable()});
 }
 function setupJournal(){
   var main=document.querySelector('main');if(!main)return null;
@@ -1083,6 +1313,7 @@ function setupJournal(){
   var eventsBody=section.querySelector('.events-body'),deliveryBody=section.querySelector('.delivery-body');
   var eventsStatus=section.querySelector('#events-view .chart-status'),deliveryStatus=section.querySelector('#telegram-view .chart-status');
   var filter=section.querySelector('#delivery-filter'),filterWrap=section.querySelector('#delivery-filter-wrap'),latest=[];
+  var eventsSerial=0,deliveriesSerial=0;
   var labels={sent:'Доставлено',failed:'Ошибка',pending:'Отправляется',skipped:'Пропущено'};
   function cell(row,label,value,css){
     var td=row.insertCell();td.dataset.label=label;td.textContent=value;
@@ -1105,9 +1336,11 @@ function setupJournal(){
     });
   }
   function loadEvents(){
+    var ticket=++eventsSerial;
     return fetch('/nut-history?journal=1&limit=100'+suffix).then(function(r){
       if(!r.ok)throw new Error('HTTP '+r.status);return r.json();
     }).then(function(payload){
+      if(ticket!==eventsSerial)return;
       var events=payload.events||[];eventsBody.textContent='';
       if(!events.length)empty(eventsBody,4);
       events.forEach(function(item){
@@ -1115,13 +1348,14 @@ function setupJournal(){
         cell(row,'Узел',item.node);cell(row,'ИБП',item.ups);cell(row,'Событие',item.type);
       });
       eventsStatus.hidden=true;
-    }).catch(function(){eventsStatus.hidden=false;eventsStatus.textContent='Не удалось загрузить журнал событий'});
+    }).catch(function(){if(ticket===eventsSerial){eventsStatus.hidden=false;eventsStatus.textContent='Не удалось загрузить журнал событий'}});
   }
   function loadDeliveries(){
+    var ticket=++deliveriesSerial;
     return fetch('/nut-history?telegram=1&limit=50'+suffix).then(function(r){
       if(!r.ok)throw new Error('HTTP '+r.status);return r.json();
-    }).then(function(payload){latest=payload.notifications||[];deliveryStatus.hidden=true;drawDeliveries()})
-      .catch(function(){deliveryStatus.hidden=false;deliveryStatus.textContent='Не удалось загрузить журнал Telegram'});
+    }).then(function(payload){if(ticket!==deliveriesSerial)return;latest=payload.notifications||[];deliveryStatus.hidden=true;drawDeliveries()})
+      .catch(function(){if(ticket===deliveriesSerial){deliveryStatus.hidden=false;deliveryStatus.textContent='Не удалось загрузить журнал Telegram'}});
   }
   function load(){return Promise.all([loadEvents(),loadDeliveries()])}
   section.querySelectorAll('[data-tab]').forEach(function(button){
@@ -1174,11 +1408,15 @@ import time
 
 os.umask(0o007)
 DB_PATH = os.environ.get("NUT_METRICS_DB", "/var/lib/nut-history/metrics.db")
+EVENTS_DB = os.environ.get("NUT_EVENTS_DB", "/var/lib/nut-history/events.db")
+NOTIFY_DB = os.environ.get("NUT_NOTIFY_DB", "/var/lib/nut-history/notifications.db")
 HOSTS_CONF = os.environ.get("NUT_HOSTS_CONF", "/etc/nut/hosts.conf")
 POLL_INTERVAL = int(os.environ.get("NUT_POLL_INTERVAL", "30"))
 RETENTION_DAYS = int(os.environ.get("NUT_RETENTION_DAYS", "35"))
-if POLL_INTERVAL < 5 or RETENTION_DAYS < 1:
-    raise SystemExit("NUT_POLL_INTERVAL должен быть >= 5, NUT_RETENTION_DAYS >= 1")
+EVENTS_RETENTION_DAYS = int(os.environ.get("NUT_EVENTS_RETENTION_DAYS", "90"))
+NOTIFY_RETENTION_DAYS = int(os.environ.get("NUT_NOTIFY_RETENTION_DAYS", "90"))
+if POLL_INTERVAL < 5 or min(RETENTION_DAYS, EVENTS_RETENTION_DAYS, NOTIFY_RETENTION_DAYS) < 1:
+    raise SystemExit("NUT_POLL_INTERVAL >= 5; все сроки хранения >= 1")
 
 
 def open_db(path=DB_PATH):
@@ -1371,6 +1609,31 @@ def retain(db, now=None, days=RETENTION_DAYS):
     return cursor.rowcount
 
 
+def retain_related(path, table, now=None, days=90):
+    """Очищает журнал событий или доставок, сохраняя состояние дедупликации."""
+    if table not in ("events", "deliveries"):
+        raise ValueError("Недопустимая таблица retention")
+    if not os.path.exists(path):
+        return 0
+    current = int(time.time() if now is None else now)
+    db = sqlite3.connect(path, timeout=10)
+    try:
+        db.execute("PRAGMA busy_timeout=5000")
+        exists = db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)
+        ).fetchone()
+        if not exists:
+            return 0
+        cursor = db.execute(
+            f"DELETE FROM {table} WHERE ts < ?", (current - days * 86400,)
+        )
+        db.commit()
+        db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        return cursor.rowcount
+    finally:
+        db.close()
+
+
 def main():
     once = "--once" in sys.argv
     db = open_db()
@@ -1384,6 +1647,14 @@ def main():
             now = time.time()
             if now >= next_cleanup:
                 retain(db, now)
+                for path, table, days in (
+                    (EVENTS_DB, "events", EVENTS_RETENTION_DAYS),
+                    (NOTIFY_DB, "deliveries", NOTIFY_RETENTION_DAYS),
+                ):
+                    try:
+                        retain_related(path, table, now, days)
+                    except (OSError, sqlite3.Error) as exc:
+                        print(f"Очистка {path} отложена: {exc}", file=sys.stderr, flush=True)
                 next_cleanup = now + 3600
             if once:
                 break
@@ -1746,7 +2017,7 @@ if __name__ == "__main__" and len(sys.argv) == 3:
 LOG
 cat > /usr/local/bin/nut-login.py <<'LOGIN'
 #!/usr/bin/env python3
-import base64, getpass, hashlib, hmac, json, os, secrets, sqlite3, sys, threading, time
+import base64, getpass, hashlib, hmac, json, os, secrets, sqlite3, sys, time
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs
@@ -1922,7 +2193,6 @@ def set_password():
 
 
 C = None
-LOCK = threading.Lock()
 
 def sign(exp):
     return hmac.new(bytes.fromhex(C["key"]), str(exp).encode(), "sha256").hexdigest()
@@ -1965,10 +2235,13 @@ class H(BaseHTTPRequestHandler):
             return False
 
     def do_GET(self):
-        if self.path == "/auth":
+        if self.path == "/healthz":
+            self.send(200, json.dumps({"status": "ok", "time": int(time.time())}),
+                      content_type="application/json; charset=utf-8")
+        elif self.path == "/auth":
             self.send(200 if self.valid() else 401)
         elif self.path == "/nut-logout":
-            self.send(303, headers=[("Location", "/nut-login"), ("Set-Cookie", "nut=; Max-Age=0; Path=/")])
+            self.send(303, headers=[("Location", "/nut-login"), ("Set-Cookie", "nut=; Max-Age=0; Path=/; HttpOnly; SameSite=Strict; Secure")])
         elif self.path.startswith("/nut-history?"):
             if not self.valid():
                 return self.send(401)
@@ -2037,14 +2310,13 @@ class H(BaseHTTPRequestHandler):
         size = min(int(self.headers.get("Content-Length", 0)), 4096)
         q = parse_qs(self.rfile.read(size).decode(errors="ignore"))
         user, pw = q.get("user", [""])[0], q.get("password", [""])[0]
-        with LOCK:
-            ok = hmac.compare_digest(user.encode(), C["user"].encode()) & hmac.compare_digest(digest(pw, C["salt"]), C["hash"])
-            if not ok:
-                time.sleep(2)
+        ok = hmac.compare_digest(user.encode(), C["user"].encode()) & hmac.compare_digest(digest(pw, C["salt"]), C["hash"])
+        if not ok:
+            time.sleep(2)
         if not ok:
             return self.send(200, PAGE.replace("ERR", "<p>Неверный логин или пароль</p>"))
         exp = int(time.time()) + TTL
-        cookie = f"nut={exp}.{sign(exp)}; Max-Age={TTL}; Path=/; HttpOnly; SameSite=Strict"
+        cookie = f"nut={exp}.{sign(exp)}; Max-Age={TTL}; Path=/; HttpOnly; SameSite=Strict; Secure"
         self.send(303, headers=[("Location", "/"), ("Set-Cookie", cookie)])
 
 def main():
@@ -2068,8 +2340,12 @@ if [ ! -f /etc/nut/metrics.conf ]; then
   cat > /etc/nut/metrics.conf <<'METRICS_CONF'
 NUT_POLL_INTERVAL=30
 NUT_RETENTION_DAYS=35
+NUT_EVENTS_RETENTION_DAYS=90
+NUT_NOTIFY_RETENTION_DAYS=90
 METRICS_CONF
 fi
+setkv /etc/nut/metrics.conf "NUT_EVENTS_RETENTION_DAYS=90"
+setkv /etc/nut/metrics.conf "NUT_NOTIFY_RETENTION_DAYS=90"
 chown root:root /etc/nut/metrics.conf
 chmod 644 /etc/nut/metrics.conf
 
@@ -2178,6 +2454,23 @@ server {
 NGX
   sed -i "s/__PORT__/$PORT/" "$N"
   ln -sf "$N" /etc/nginx/sites-enabled/nut
+fi
+
+# Защитные заголовки и ограничение перебора пароля применяются и при обновлении.
+cat > /etc/nginx/nut-security-headers.conf <<'NGX_HEADERS'
+add_header X-Content-Type-Options "nosniff" always;
+add_header X-Frame-Options "DENY" always;
+add_header Referrer-Policy "no-referrer" always;
+add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'" always;
+NGX_HEADERS
+if ! grep -qF 'include /etc/nginx/nut-security-headers.conf;' "$N"; then
+  sed -i '/^[[:space:]]*server_name[[:space:]]/a\    include /etc/nginx/nut-security-headers.conf;' "$N"
+fi
+cat > /etc/nginx/conf.d/nut-login-limit.conf <<'NGX_LIMIT'
+limit_req_zone $binary_remote_addr zone=nut_login:1m rate=5r/m;
+NGX_LIMIT
+if ! grep -qF 'limit_req zone=nut_login' "$N"; then
+  sed -i '/^[[:space:]]*location = \/nut-login[[:space:]]*{/a\        limit_req zone=nut_login burst=5 nodelay;\n        limit_req_status 429;' "$N"
 fi
 nginx -t
 systemctl enable nginx
