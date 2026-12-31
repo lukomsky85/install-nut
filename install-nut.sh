@@ -3,7 +3,7 @@
 set -euo pipefail
 [ "$EUID" -eq 0 ] || { echo "Запустите через sudo"; exit 1; }
 
-VERSION="0.8.0"
+VERSION="0.9.0"
 VERSION_FILE=/etc/nut/web-dashboard-version
 
 usage() {
@@ -45,7 +45,15 @@ check_dashboard() {
       failed=1
     fi
   fi
-  if command -v curl >/dev/null && curl -fsS --max-time 5 http://127.0.0.1:8099/healthz | grep -q '"status": "ok"'; then
+  local health=1 attempt
+  for attempt in 1 2 3 4 5; do
+    if command -v curl >/dev/null && curl -fsS --max-time 5 http://127.0.0.1:8099/healthz | grep -q '"status": "ok"'; then
+      health=0
+      break
+    fi
+    sleep 1
+  done
+  if [ "$health" -eq 0 ]; then
     echo "OK: healthcheck nut-login"
   else
     echo "ОШИБКА: healthcheck nut-login"
@@ -86,6 +94,138 @@ PY
     echo "OK: права секретных конфигураций"
   else
     echo "ОШИБКА: проверьте права секретных конфигураций"
+    failed=1
+  fi
+  if python3 - <<'DIAGNOSTICS_PY'
+import os
+import sqlite3
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+
+def inspect_history(base, now=None, poll_interval=30, metrics_grace=False, notify_grace=False):
+    base = Path(base)
+    now = int(time.time() if now is None else now)
+    stale_after = max(90, poll_interval * 3)
+    reports = []
+    failed = False
+    valid = set()
+
+    def add(level, message):
+        nonlocal failed
+        reports.append((level, message))
+        if level == "ОШИБКА":
+            failed = True
+
+    for name, required in (("metrics.db", True), ("notifications.db", False), ("events.db", False)):
+        path = base / name
+        if not path.is_file():
+            starting = name == "metrics.db" and metrics_grace
+            add("ОШИБКА" if required and not starting else "Предупреждение",
+                f"{name}: база отсутствует" + ("; ожидание первого сбора" if starting else ""))
+            continue
+        try:
+            db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5)
+            try:
+                db.execute("PRAGMA busy_timeout=5000")
+                result = db.execute("PRAGMA quick_check").fetchall()
+                if result != [("ok",)]:
+                    raise RuntimeError(f"quick_check: {result}")
+            finally:
+                db.close()
+            valid.add(name)
+            add("OK", f"{name}: quick_check")
+        except (OSError, sqlite3.Error, RuntimeError) as exc:
+            add("ОШИБКА", f"{name}: {exc}")
+
+    if "metrics.db" in valid:
+        try:
+            db = sqlite3.connect(f"file:{base / 'metrics.db'}?mode=ro", uri=True)
+            latest = db.execute("SELECT MAX(ts) FROM samples").fetchone()[0]
+            db.close()
+            if latest is None:
+                add("Предупреждение", "Метрики пока не записаны")
+            elif now - latest > stale_after:
+                add("Предупреждение" if metrics_grace else "ОШИБКА",
+                    f"Последние метрики устарели: {now - latest} с назад"
+                    + ("; ожидание нового сбора" if metrics_grace else ""))
+            else:
+                add("OK", f"Последняя метрика: {max(0, now - latest)} с назад")
+        except sqlite3.Error as exc:
+            add("ОШИБКА", f"metrics.db: не удалось прочитать samples: {exc}")
+
+    if "notifications.db" in valid:
+        try:
+            db = sqlite3.connect(f"file:{base / 'notifications.db'}?mode=ro", uri=True)
+            counts = dict(db.execute(
+                "SELECT status, COUNT(*) FROM deliveries GROUP BY status"
+            ).fetchall())
+            stale_sending = db.execute(
+                "SELECT COUNT(*) FROM deliveries WHERE status = 'sending' AND updated_ts <= ?",
+                (now - 300,),
+            ).fetchone()[0]
+            recent_failed = db.execute(
+                "SELECT COUNT(*) FROM deliveries WHERE status = 'failed' AND ts >= ?",
+                (now - 86400,),
+            ).fetchone()[0]
+            db.close()
+            add("OK", f"Очередь Telegram: pending={counts.get('pending', 0)}, sending={counts.get('sending', 0)}")
+            if stale_sending:
+                add("Предупреждение" if notify_grace else "ОШИБКА",
+                    f"Зависших sending более 5 минут: {stale_sending}"
+                    + ("; ожидание worker" if notify_grace else ""))
+            if recent_failed:
+                add("Предупреждение", f"Неудачных доставок Telegram за 24 часа: {recent_failed}")
+        except sqlite3.Error as exc:
+            add("ОШИБКА", f"notifications.db: не удалось прочитать очередь: {exc}")
+    return reports, failed
+
+
+def configured_poll_interval():
+    try:
+        for line in Path("/etc/nut/metrics.conf").read_text(encoding="utf-8").splitlines():
+            if line.startswith("NUT_POLL_INTERVAL="):
+                return max(5, int(line.split("=", 1)[1]))
+    except (OSError, ValueError):
+        pass
+    return 30
+
+
+def service_younger_than(service, seconds):
+    """Даёт только что перезапущенной службе завершить первый рабочий цикл."""
+    try:
+        result = subprocess.run(
+            ["systemctl", "show", service, "--property=ActiveEnterTimestampMonotonic", "--value"],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+        started = int(result.stdout.strip())
+        if result.returncode or started <= 0:
+            return False
+        with open("/proc/uptime", encoding="ascii") as handle:
+            uptime = float(handle.read().split()[0])
+        return 0 <= uptime - started / 1_000_000 < seconds
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return False
+
+
+if __name__ == "__main__":
+    poll_interval = configured_poll_interval()
+    messages, has_errors = inspect_history(
+        os.environ.get("NUT_HISTORY_DIR", "/var/lib/nut-history"),
+        poll_interval=poll_interval,
+        metrics_grace=service_younger_than("nut-metrics", max(90, poll_interval * 3)),
+        notify_grace=service_younger_than("nut-notify", 10),
+    )
+    for severity, text in messages:
+        print(f"{severity}: {text}")
+    sys.exit(1 if has_errors else 0)
+DIAGNOSTICS_PY
+  then
+    echo "OK: диагностика SQLite и очереди"
+  else
+    echo "ОШИБКА: диагностика SQLite и очереди"
     failed=1
   fi
   if command -v upsc >/dev/null && upsc -l >/dev/null 2>&1; then
@@ -258,6 +398,14 @@ create_backup() {
   for p in /etc/nut /etc/nginx /usr/local/bin/nut-*; do
     [ -e "$p" ] && cp -a "$p" "$destination/"
   done
+  install -d -m 700 "$destination/sbin" "$destination/systemd" "$destination/sudoers.d"
+  for p in /usr/local/sbin/nut-dashboard-installer /usr/local/sbin/nut-web-maintenance.py; do
+    [ ! -f "$p" ] || cp -a "$p" "$destination/sbin/"
+  done
+  for p in /etc/systemd/system/nut-login.service /etc/systemd/system/nut-metrics.service /etc/systemd/system/nut-notify.service; do
+    [ ! -f "$p" ] || cp -a "$p" "$destination/systemd/"
+  done
+  [ ! -f /etc/sudoers.d/nut-web-maintenance ] || cp -a /etc/sudoers.d/nut-web-maintenance "$destination/sudoers.d/"
   history_db_tool backup /var/lib/nut-history "$destination/nut-history"
 }
 
@@ -276,6 +424,120 @@ if [ "${1:-}" = backup ]; then
   exit 0
 fi
 
+prune_tree() {
+  local source="$1" destination="$2" path relative
+  [ -d "$source" ] && [ -d "$destination" ] || return 0
+  while IFS= read -r -d '' path; do
+    relative="${path#"$destination"/}"
+    if [ ! -e "$source/$relative" ] && [ ! -L "$source/$relative" ]; then
+      rm -rf -- "$path" || return
+    fi
+  done < <(find "$destination" -mindepth 1 -depth -print0)
+}
+
+prune_top_level() {
+  local source="$1" destination="$2" pattern="$3" path name
+  [ -d "$source" ] && [ -d "$destination" ] || return 0
+  while IFS= read -r -d '' path; do
+    name="$(basename "$path")"
+    if [ ! -e "$source/$name" ] && [ ! -L "$source/$name" ]; then
+      rm -rf -- "$path" || return
+    fi
+  done < <(find "$destination" -mindepth 1 -maxdepth 1 -name "$pattern" -print0)
+}
+
+snapshot_file() {
+  local source="$1" destination="$2" temporary="${2}.restore.$$"
+  [ -f "$source" ] || return 0
+  if ! cp -a "$source" "$temporary"; then
+    rm -f "$temporary"
+    return 1
+  fi
+  if ! mv -f "$temporary" "$destination"; then
+    rm -f "$temporary"
+    return 1
+  fi
+}
+
+restore_snapshot() {
+  local source="$1" p
+  if [ -d "$source/nut" ]; then
+    install -d -m 755 /etc/nut || return
+    cp -a "$source/nut/." /etc/nut/ || return
+  fi
+  if [ -d "$source/nginx" ]; then
+    install -d -m 755 /etc/nginx || return
+    cp -a "$source/nginx/." /etc/nginx/ || return
+  fi
+  for p in "$source"/nut-*; do
+    [ ! -f "$p" ] || snapshot_file "$p" "/usr/local/bin/$(basename "$p")" || return
+  done
+  if [ -d "$source/sbin" ]; then
+    for p in "$source/sbin"/nut-*; do
+      [ ! -f "$p" ] || snapshot_file "$p" "/usr/local/sbin/$(basename "$p")" || return
+    done
+  fi
+  if [ -d "$source/systemd" ]; then
+    for p in "$source/systemd"/nut-*.service; do
+      [ ! -f "$p" ] || snapshot_file "$p" "/etc/systemd/system/$(basename "$p")" || return
+    done
+  fi
+  [ ! -f "$source/sudoers.d/nut-web-maintenance" ] || \
+    snapshot_file "$source/sudoers.d/nut-web-maintenance" /etc/sudoers.d/nut-web-maintenance || return
+  if [ "${2:-}" = "--prune" ]; then
+    prune_tree "$source/nut" /etc/nut || return
+    prune_tree "$source/nginx" /etc/nginx || return
+    prune_top_level "$source" /usr/local/bin 'nut-*' || return
+    prune_top_level "$source/sbin" /usr/local/sbin 'nut-*' || return
+    for p in nut-login.service nut-metrics.service nut-notify.service; do
+      [ -e "$source/systemd/$p" ] || rm -f "/etc/systemd/system/$p" || return
+    done
+    [ -e "$source/sudoers.d/nut-web-maintenance" ] || rm -f /etc/sudoers.d/nut-web-maintenance || return
+  fi
+  install -d -o nut -g www-data -m 2750 /var/lib/nut-history || return
+  history_db_tool restore "$source/nut-history" /var/lib/nut-history || return
+  for p in /var/lib/nut-history/*.db; do
+    [ ! -e "$p" ] || { chown nut:www-data "$p" && chmod 660 "$p"; } || return
+  done
+}
+
+validate_restored_configuration() {
+  nginx -t || return
+  if [ -f /etc/sudoers.d/nut-web-maintenance ]; then
+    visudo -cf /etc/sudoers.d/nut-web-maintenance || return
+  fi
+}
+
+stop_dashboard_services() {
+  systemctl stop nut-monitor nut-metrics nut-notify nut-login fcgiwrap.service fcgiwrap.socket 2>/dev/null || true
+}
+
+activate_restored_dashboard() {
+  systemctl daemon-reload || return
+  systemctl start fcgiwrap.socket || return
+  systemctl restart nut-driver-enumerator nut-server nut-monitor nut-login nut-metrics || return
+  restart_notify_worker || return
+  systemctl reload-or-restart nginx || return
+}
+
+rollback_restore() {
+  local original_rc="$1" rollback_rc=0
+  trap - ERR
+  set +e
+  echo "Восстановление прервано (код $original_rc), возвращаю состояние из $PRE" >&2
+  stop_dashboard_services
+  restore_snapshot "$PRE" --prune || rollback_rc=$?
+  if [ "$rollback_rc" -eq 0 ]; then validate_restored_configuration || rollback_rc=$?; fi
+  if [ "$rollback_rc" -eq 0 ]; then activate_restored_dashboard || rollback_rc=$?; fi
+  if [ "$rollback_rc" -eq 0 ]; then check_dashboard || rollback_rc=$?; fi
+  if [ "$rollback_rc" -eq 0 ]; then
+    echo "Автоматический откат завершён и проверен. Pre-restore-копия: $PRE" >&2
+  else
+    echo "ОШИБКА автоматического отката (код $rollback_rc). Восстановите вручную: $PRE" >&2
+  fi
+  exit "$original_rc"
+}
+
 if [ "${1:-}" = restore ]; then
   SRC="${2:?Укажите каталог резервной копии}"
   [ -d "$SRC" ] && [ -f "$SRC/manifest.txt" ] && [ -d "$SRC/nut-history" ] || {
@@ -286,25 +548,14 @@ if [ "${1:-}" = restore ]; then
   PRE="/root/nut-pre-restore-$(date +%Y%m%d-%H%M%S)-$$"
   create_backup "$PRE"
   echo "Текущее состояние сохранено: $PRE"
-  systemctl stop nut-monitor nut-metrics nut-notify nut-login fcgiwrap.service fcgiwrap.socket 2>/dev/null || true
-  trap 'rc=$?; echo "Восстановление прервано (код $rc). Pre-restore-копия: $PRE" >&2; systemctl start fcgiwrap.socket 2>/dev/null || true; systemctl restart nut-login nut-metrics nut-monitor 2>/dev/null || true; restart_notify_worker 2>/dev/null || true; exit "$rc"' ERR
-  [ ! -d "$SRC/nut" ] || cp -a "$SRC/nut/." /etc/nut/
-  [ ! -d "$SRC/nginx" ] || cp -a "$SRC/nginx/." /etc/nginx/
-  for p in "$SRC"/nut-*; do [ ! -f "$p" ] || cp -a "$p" /usr/local/bin/; done
-  install -d -o nut -g www-data -m 2750 /var/lib/nut-history
-  history_db_tool restore "$SRC/nut-history" /var/lib/nut-history
-  for f in /var/lib/nut-history/*.db; do
-    [ ! -e "$f" ] || { chown nut:www-data "$f"; chmod 660 "$f"; }
-  done
-  nginx -t
-  systemctl daemon-reload
-  systemctl start fcgiwrap.socket
-  systemctl restart nut-driver-enumerator nut-server nut-monitor nut-login nut-metrics
-  restart_notify_worker
-  systemctl reload-or-restart nginx
+  stop_dashboard_services
+  trap 'rollback_restore $?' ERR
+  restore_snapshot "$SRC"
+  validate_restored_configuration
+  activate_restored_dashboard
   check_dashboard
   trap - ERR
-  echo "Восстановление завершено. Pre-restore-копия: $PRE"
+  echo "Восстановление завершено и проверено. Pre-restore-копия: $PRE"
   exit 0
 fi
 
@@ -3007,9 +3258,19 @@ ExecStart=/usr/bin/python3 /usr/local/bin/nut-metrics.py
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=true
+CapabilityBoundingSet=
 PrivateTmp=true
+PrivateDevices=true
 ProtectHome=true
 ProtectSystem=strict
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictRealtime=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+UMask=0007
 ReadWritePaths=/var/lib/nut-history
 
 [Install]
@@ -3030,9 +3291,19 @@ ExecStart=/usr/bin/python3 /usr/local/bin/nut-notify.py --worker
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=true
+CapabilityBoundingSet=
 PrivateTmp=true
+PrivateDevices=true
 ProtectHome=true
 ProtectSystem=strict
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictRealtime=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+UMask=0007
 ReadWritePaths=/var/lib/nut-history
 
 [Install]
@@ -3047,6 +3318,20 @@ User=www-data
 EnvironmentFile=-/etc/nut/metrics.conf
 ExecStart=/usr/bin/python3 /usr/local/bin/nut-login.py
 Restart=on-failure
+RestartSec=5
+# NoNewPrivileges и RestrictSUIDSGID нельзя: нужны фиксированные sudo-команды maintenance.
+PrivateTmp=true
+PrivateDevices=true
+ProtectHome=true
+ProtectSystem=strict
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+LockPersonality=true
+RestrictRealtime=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+UMask=0007
+ReadWritePaths=/var/lib/nut-history /var/lib/nut-maintenance
 [Install]
 WantedBy=multi-user.target
 UNIT
