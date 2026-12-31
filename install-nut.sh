@@ -3,7 +3,7 @@
 set -euo pipefail
 [ "$EUID" -eq 0 ] || { echo "Запустите через sudo"; exit 1; }
 
-VERSION="0.9.2"
+VERSION="0.9.3"
 VERSION_FILE=/etc/nut/web-dashboard-version
 
 usage() {
@@ -3168,6 +3168,8 @@ def create_signed_backup():
 
 
 def restore_signed_backup():
+    # nut-login должен успеть отправить HTTP 202 до того, как installer остановит службу.
+    time.sleep(2)
     if not UPLOAD.is_file():
         raise RuntimeError("Загруженный архив не найден")
     temporary = Path(tempfile.mkdtemp(prefix="nut-web-restore-", dir="/root"))
