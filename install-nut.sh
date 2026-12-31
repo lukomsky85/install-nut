@@ -3,7 +3,7 @@
 set -euo pipefail
 [ "$EUID" -eq 0 ] || { echo "Запустите через sudo"; exit 1; }
 
-VERSION="0.11.1"
+VERSION="0.11.2"
 VERSION_FILE=/etc/nut/web-dashboard-version
 
 usage() {
@@ -3393,7 +3393,8 @@ def sections(text):
     for part in re.split(r"(?m)^(?=\s*\[)", text):
         head = re.match(r"\s*\[([^\]]+)\]", part)
         if head:
-            found[head[1]] = dict((k, v.lower()) for k, v in re.findall(r'(?m)^\s*(\w+)\s*=\s*"?([^"\n#]*?)"?\s*$', part))
+            found[head[1]] = {k: (a or b).lower() for k, a, b in re.findall(
+                r'(?m)^[ \t]*(\w+)[ \t]*=[ \t]*(?:"([^"\n]*)"|([^\s#"]+))[ \t]*(?:#.*)?$', part)}
     return found
 
 
