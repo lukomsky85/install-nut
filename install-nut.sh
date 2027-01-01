@@ -3,7 +3,7 @@
 set -euo pipefail
 [ "$EUID" -eq 0 ] || { echo "Запустите через sudo"; exit 1; }
 
-VERSION="0.12.2"
+VERSION="0.13.0"
 VERSION_FILE=/etc/nut/web-dashboard-version
 
 usage() {
@@ -1380,6 +1380,72 @@ setInterval(function(){
 },60000);
 setInterval(function(){if(!document.hidden&&journalReload)journalReload()},30000);
 </script>
+<script>
+(function(){
+  var names={ups:{},node:{}},editor=null;
+  function label(kind,key){return (names[kind]||{})[key]}
+  function put(el,key,kind){
+    var text=label(kind,key)||el.dataset.original;
+    if(el.textContent!==text)el.textContent=text;
+  }
+  function apply(){
+    document.querySelectorAll('.ups[data-ups]').forEach(function(u){
+      var el=u.querySelector('.name a')||u.querySelector('.name');
+      if(!el)return;
+      if(!el.dataset.original)el.dataset.original=el.textContent;
+      put(el,u.dataset.ups,'ups');
+    });
+    document.querySelectorAll('.node-host, td').forEach(function(el){
+      if(!el.dataset.original){
+        var raw=el.textContent;
+        if(el.tagName==='TD'&&!label('ups',raw)&&!label('node',raw))return;
+        el.dataset.original=raw;
+      }
+      put(el,el.dataset.original,label('ups',el.dataset.original)?'ups':'node');
+    });
+    fill();
+  }
+  function save(kind,key,value,status){
+    status.textContent='Сохраняю…';
+    fetch('/nut-maintenance',{cache:'no-store'}).then(function(r){return r.json()}).then(function(p){
+      return fetch('/nut-ups',{method:'POST',headers:{'X-NUT-CSRF':p.csrf,'Content-Type':'application/json'},body:JSON.stringify({action:'name_set',kind:kind,key:key,label:value})});
+    }).then(function(r){return r.json().then(function(p){if(!r.ok)throw new Error(p.error||'HTTP '+r.status);return p})})
+      .then(function(p){status.textContent=p.message;load()}).catch(function(e){status.textContent=e.message});
+  }
+  function fill(){
+    if(!editor)return;
+    var items=[];
+    document.querySelectorAll('.ups[data-ups]').forEach(function(u){items.push(['ups',u.dataset.ups])});
+    document.querySelectorAll('.node-host').forEach(function(n){items.push(['node',n.dataset.original])});
+    items.forEach(function(item){
+      var id=item[0]+':'+item[1];
+      if([].some.call(editor.children,function(c){return c.dataset.id===id}))return;
+      var row=document.createElement('p'),input=document.createElement('input'),button=document.createElement('button'),status=document.createElement('span');
+      row.dataset.id=id;
+      row.textContent=(item[0]==='ups'?'ИБП ':'Узел ')+item[1]+' ';
+      input.value=label(item[0],item[1])||'';input.maxLength=60;input.placeholder='Что питает, например: Серверная стойка';
+      input.style.cssText='width:min(360px,100%);padding:10px;margin:4px 8px 4px 0;border-radius:8px;border:1px solid #1d3b52;background:#07131f;color:#eaf6ff';
+      button.type='button';button.className='maintenance-button';button.textContent='Сохранить';
+      button.addEventListener('click',function(){save(item[0],item[1],input.value.trim(),status)});
+      row.appendChild(input);row.appendChild(button);row.appendChild(status);editor.appendChild(row);
+    });
+  }
+  function load(){
+    fetch('/nut-names',{cache:'no-store'}).then(function(r){if(!r.ok)throw 0;return r.json()}).then(function(p){
+      names={ups:p.ups||{},node:p.node||{}};apply();
+    }).catch(function(){});
+  }
+  var bar=document.querySelector('.bar-ux');
+  if(bar){
+    var box=document.createElement('section');box.className='panel';box.dataset.own='admin';
+    box.innerHTML='<h2 style="font-weight:400">Названия</h2><p class="maintenance-note">Что питает ИБП или где стоит узел. Пустое поле возвращает исходное имя.</p><div></div>';
+    var main=document.querySelector('main');
+    main.insertBefore(box,document.querySelector('footer'));
+    box.hidden=true;editor=box.lastChild;
+  }
+  load();setInterval(apply,1000);
+})();
+</script>
 </body>
 </html>
 HTML_MAIN
@@ -1957,6 +2023,72 @@ setInterval(function(){
 },60000);
 setInterval(function(){if(!document.hidden&&journalReload)journalReload()},30000);
 </script>
+<script>
+(function(){
+  var names={ups:{},node:{}},editor=null;
+  function label(kind,key){return (names[kind]||{})[key]}
+  function put(el,key,kind){
+    var text=label(kind,key)||el.dataset.original;
+    if(el.textContent!==text)el.textContent=text;
+  }
+  function apply(){
+    document.querySelectorAll('.ups[data-ups]').forEach(function(u){
+      var el=u.querySelector('.name a')||u.querySelector('.name');
+      if(!el)return;
+      if(!el.dataset.original)el.dataset.original=el.textContent;
+      put(el,u.dataset.ups,'ups');
+    });
+    document.querySelectorAll('.node-host, td').forEach(function(el){
+      if(!el.dataset.original){
+        var raw=el.textContent;
+        if(el.tagName==='TD'&&!label('ups',raw)&&!label('node',raw))return;
+        el.dataset.original=raw;
+      }
+      put(el,el.dataset.original,label('ups',el.dataset.original)?'ups':'node');
+    });
+    fill();
+  }
+  function save(kind,key,value,status){
+    status.textContent='Сохраняю…';
+    fetch('/nut-maintenance',{cache:'no-store'}).then(function(r){return r.json()}).then(function(p){
+      return fetch('/nut-ups',{method:'POST',headers:{'X-NUT-CSRF':p.csrf,'Content-Type':'application/json'},body:JSON.stringify({action:'name_set',kind:kind,key:key,label:value})});
+    }).then(function(r){return r.json().then(function(p){if(!r.ok)throw new Error(p.error||'HTTP '+r.status);return p})})
+      .then(function(p){status.textContent=p.message;load()}).catch(function(e){status.textContent=e.message});
+  }
+  function fill(){
+    if(!editor)return;
+    var items=[];
+    document.querySelectorAll('.ups[data-ups]').forEach(function(u){items.push(['ups',u.dataset.ups])});
+    document.querySelectorAll('.node-host').forEach(function(n){items.push(['node',n.dataset.original])});
+    items.forEach(function(item){
+      var id=item[0]+':'+item[1];
+      if([].some.call(editor.children,function(c){return c.dataset.id===id}))return;
+      var row=document.createElement('p'),input=document.createElement('input'),button=document.createElement('button'),status=document.createElement('span');
+      row.dataset.id=id;
+      row.textContent=(item[0]==='ups'?'ИБП ':'Узел ')+item[1]+' ';
+      input.value=label(item[0],item[1])||'';input.maxLength=60;input.placeholder='Что питает, например: Серверная стойка';
+      input.style.cssText='width:min(360px,100%);padding:10px;margin:4px 8px 4px 0;border-radius:8px;border:1px solid #1d3b52;background:#07131f;color:#eaf6ff';
+      button.type='button';button.className='maintenance-button';button.textContent='Сохранить';
+      button.addEventListener('click',function(){save(item[0],item[1],input.value.trim(),status)});
+      row.appendChild(input);row.appendChild(button);row.appendChild(status);editor.appendChild(row);
+    });
+  }
+  function load(){
+    fetch('/nut-names',{cache:'no-store'}).then(function(r){if(!r.ok)throw 0;return r.json()}).then(function(p){
+      names={ups:p.ups||{},node:p.node||{}};apply();
+    }).catch(function(){});
+  }
+  var bar=document.querySelector('.bar-ux');
+  if(bar){
+    var box=document.createElement('section');box.className='panel';box.dataset.own='admin';
+    box.innerHTML='<h2 style="font-weight:400">Названия</h2><p class="maintenance-note">Что питает ИБП или где стоит узел. Пустое поле возвращает исходное имя.</p><div></div>';
+    var main=document.querySelector('main');
+    main.insertBefore(box,document.querySelector('footer'));
+    box.hidden=true;editor=box.lastChild;
+  }
+  load();setInterval(apply,1000);
+})();
+</script>
 </body>
 </html>
 HTML_ONE
@@ -2519,7 +2651,16 @@ def build_message(ups, event_type, custom_title=None):
     title = TITLES.get(event_type, custom_title or "Проверка")
     lines = [title]
     if ups:
-        lines.append("ИБП: " + ups)
+        try:
+            with open("/etc/nut/display-names.json", encoding="utf-8") as handle:
+                names = json.load(handle)
+        except (OSError, ValueError):
+            names = {}
+        label = names.get("ups", {}).get(ups)
+        node = names.get("node", {}).get(ups.partition("@")[2])
+        lines.append(f"ИБП: {label} ({ups})" if label else "ИБП: " + ups)
+        if node:
+            lines.append("Узел: " + node)
         if event_type not in ("COMMBAD", "NOCOMM"):
             for key, label, suffix in (
                 ("battery.charge", "Заряд", "%"),
@@ -3070,6 +3211,15 @@ class H(BaseHTTPRequestHandler):
         self.send(202, json.dumps({"status": "started"}), content_type="application/json; charset=utf-8")
 
     def do_GET(self):
+        if self.path == "/nut-names":
+            if not self.valid():
+                return self.send(401)
+            try:
+                with open("/etc/nut/display-names.json", encoding="utf-8") as handle:
+                    body = handle.read()
+            except OSError:
+                body = "{}"
+            return self.send(200, body, content_type="application/json; charset=utf-8")
         if self.path == "/healthz":
             self.send(200, json.dumps({"status": "ok", "time": int(time.time())}),
                       content_type="application/json; charset=utf-8")
@@ -3614,8 +3764,32 @@ def telegram_action(request):
     return {"message": "Настройки сохранены"}
 
 
+NAMES = Path("/etc/nut/display-names.json")
+
+
+def set_name(request):
+    kind = check_field(request.get("kind"), r"ups|node", "тип")
+    key = check_field(request.get("key"), r"[A-Za-z0-9_.@:-]{1,128}", "идентификатор")
+    label = check_field(str(request.get("label", "")).strip(), r"[^\x00-\x1f\x7f\x85\u2028\u2029]{0,60}", "название")
+    try:
+        names = json.loads(NAMES.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        names = {}
+        NAMES.write_text("{}", encoding="utf-8")
+    os.chmod(NAMES, 0o644)
+    group = names.setdefault(kind, {})
+    if label:
+        group[key] = label
+    else:
+        group.pop(key, None)
+    replace_file(NAMES, json.dumps(names, ensure_ascii=False, indent=1) + "\n")
+    return {"message": "Название сохранено"}
+
+
 def ups_action(request):
     action = request.get("action")
+    if action == "name_set":
+        return set_name(request)
     if action in ("tg_get", "tg_save", "tg_test"):
         return telegram_action(request)
     if action in ("scan", "add_local", "remove_local"):
@@ -3918,6 +4092,7 @@ fi
 cat > /etc/nginx/nut-maintenance-locations.conf <<'NGX_MAINTENANCE'
 location = /nut-maintenance { proxy_pass http://127.0.0.1:8099; }
 location = /nut-backup { proxy_pass http://127.0.0.1:8099; proxy_read_timeout 180s; }
+location = /nut-names { proxy_pass http://127.0.0.1:8099; }
 location = /nut-ups { proxy_pass http://127.0.0.1:8099; proxy_set_header X-Real-IP $remote_addr; proxy_read_timeout 160s; }
 location = /nut-restore {
     client_max_body_size 128m;
