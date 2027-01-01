@@ -1,0 +1,573 @@
+#!/bin/bash
+# Полная установка веб-мониторинга NUT (nginx). Запуск: sudo bash install-nut.sh
+set -euo pipefail
+[ "$EUID" -eq 0 ] || { echo "Запустите через sudo"; exit 1; }
+
+VERSION="0.13.2"
+VERSION_FILE=/etc/nut/web-dashboard-version
+
+usage() {
+  cat <<EOF
+NUT Web Dashboard $VERSION
+Использование:
+  sudo bash install-nut.sh                 Установка или безопасное обновление
+  sudo PORT=9090 bash install-nut.sh       Установка на другой порт
+  sudo bash install-nut.sh check           Проверка без изменения файлов
+  sudo bash install-nut.sh ssl             Включить HTTPS
+  sudo bash install-nut.sh backup [DIR]    Согласованная резервная копия
+  sudo bash install-nut.sh restore DIR     Восстановление из резервной копии
+  sudo bash install-nut.sh node IP         Настроить удалённый узел NUT
+  sudo bash install-nut.sh add UPS@IP      Добавить ИБП на главном сервере
+EOF
+}
+
+check_dashboard() {
+  local failed=0 service
+  echo "NUT Web Dashboard: проверка установки"
+  if [ -f "$VERSION_FILE" ]; then
+    echo "Версия: $(cat "$VERSION_FILE")"
+  else
+    echo "Предупреждение: версия панели не записана"
+  fi
+  for service in nginx nut-login nut-metrics fcgiwrap.socket; do
+    if systemctl is-active --quiet "$service"; then
+      echo "OK: служба $service"
+    else
+      echo "ОШИБКА: служба $service не активна"
+      failed=1
+    fi
+  done
+  if grep -q 'def process_one_delivery' /usr/local/bin/nut-notify.py 2>/dev/null; then
+    if systemctl is-active --quiet nut-notify; then
+      echo "OK: служба nut-notify"
+    else
+      echo "ОШИБКА: служба nut-notify не активна"
+      failed=1
+    fi
+  fi
+  local health=1 attempt
+  for attempt in 1 2 3 4 5; do
+    if command -v curl >/dev/null && curl -fsS --max-time 5 http://127.0.0.1:8099/healthz | grep -q '"status": "ok"'; then
+      health=0
+      break
+    fi
+    sleep 1
+  done
+  if [ "$health" -eq 0 ]; then
+    echo "OK: healthcheck nut-login"
+  else
+    echo "ОШИБКА: healthcheck nut-login"
+    failed=1
+  fi
+  if nginx -t; then echo "OK: конфигурация nginx"; else failed=1; fi
+  if python3 - <<'PY'
+import ast
+from pathlib import Path
+for path in ("/usr/local/bin/nut-login.py", "/usr/local/bin/nut-log.py", "/usr/local/bin/nut-metrics.py", "/usr/local/bin/nut-notify.py", "/usr/local/sbin/nut-web-maintenance.py"):
+    ast.parse(Path(path).read_text(), filename=path)
+PY
+  then
+    echo "OK: Python-компоненты"
+  else
+    echo "ОШИБКА: Python-компоненты"
+    failed=1
+  fi
+  if python3 - <<'PY'
+{{include:py.py}}
+PY
+  then
+    echo "OK: права секретных конфигураций"
+  else
+    echo "ОШИБКА: проверьте права секретных конфигураций"
+    failed=1
+  fi
+  if python3 - <<'DIAGNOSTICS_PY'
+{{include:diagnostics.py}}
+DIAGNOSTICS_PY
+  then
+    echo "OK: диагностика SQLite и очереди"
+  else
+    echo "ОШИБКА: диагностика SQLite и очереди"
+    failed=1
+  fi
+  if command -v upsc >/dev/null && upsc -l >/dev/null 2>&1; then
+    echo "ИБП, видимые NUT:"
+    upsc -l || true
+  else
+    echo "Предупреждение: NUT не возвращает список ИБП; проверьте ups.conf и драйверы"
+  fi
+  return "$failed"
+}
+
+if [ "${1:-}" = help ] || [ "${1:-}" = --help ] || [ "${1:-}" = -h ]; then
+  usage
+  exit 0
+fi
+if [ "${1:-}" = check ]; then
+  check_dashboard
+  exit
+fi
+
+# ---- HTTPS ----
+enable_ssl() {
+  local N=/etc/nginx/sites-available/nut D=/etc/nginx/nut-ssl SAN ip
+  [ -f "$N" ] || { echo "Нет $N, сначала выполните установку"; return 1; }
+  command -v openssl >/dev/null || apt-get install -y openssl
+  if [ ! -f "$D/nut.crt" ]; then
+    install -d -m 700 "$D"
+    SAN="DNS:$(hostname)"
+    for ip in $(hostname -I); do SAN="$SAN,IP:$ip"; done
+    openssl req -x509 -newkey rsa:2048 -nodes -days 825 -subj "/CN=$(hostname)" \
+      -addext "subjectAltName=$SAN" -addext "extendedKeyUsage=serverAuth" \
+      -keyout "$D/nut.key" -out "$D/nut.crt"
+    chmod 600 "$D/nut.key"
+  fi
+  if ! grep -q "ssl_certificate " "$N"; then
+    cp "$N" /root/nginx-nut-before-ssl
+    sed -i -E "s#^([[:space:]]*)listen ([0-9]+);#\1listen \2 ssl;\n\1ssl_certificate $D/nut.crt;\n\1ssl_certificate_key $D/nut.key;\n\1ssl_protocols TLSv1.2 TLSv1.3;\n\1error_page 497 =301 https://\$http_host\$request_uri;#" "$N"
+    if ! nginx -t; then cp /root/nginx-nut-before-ssl "$N"; echo "Ошибка, конфиг возвращён"; return 1; fi
+  fi
+  sed -i 's/SameSite=Strict"/SameSite=Strict; Secure"/' /usr/local/bin/nut-login.py
+  systemctl restart nut-login
+  systemctl reload nginx
+  echo "HTTPS включён"
+}
+if [ "${1:-}" = ssl ]; then enable_ssl; exit 0; fi
+
+# ---- объединение серверов ----
+setkv() { grep -qxF "$2" "$1" || { [ -z "$(tail -c1 "$1")" ] || echo >> "$1"; echo "$2" >> "$1"; }; }
+
+# Единый SQLite online backup/restore; службы перед restore останавливаются.
+history_db_tool() {
+  local action="$1" source_dir="$2" destination_dir="$3"
+  python3 - "$action" "$source_dir" "$destination_dir" <<'BACKUP_PY'
+{{include:backup.py}}
+BACKUP_PY
+}
+
+create_backup() {
+  local destination="$1"
+  [ ! -e "$destination" ] || { echo "Каталог уже существует: $destination" >&2; return 1; }
+  mkdir -p "$destination"
+  chmod 700 "$destination"
+  printf 'version=%s\ncreated=%s\nbackup_format=sqlite-online-v1\n' \
+    "$VERSION" "$(date --iso-8601=seconds)" > "$destination/manifest.txt"
+  for p in /etc/nut /etc/nginx /usr/local/bin/nut-*; do
+    [ -e "$p" ] && cp -a "$p" "$destination/"
+  done
+  install -d -m 700 "$destination/sbin" "$destination/systemd" "$destination/sudoers.d"
+  for p in /usr/local/sbin/nut-dashboard-installer /usr/local/sbin/nut-web-maintenance.py; do
+    [ ! -f "$p" ] || cp -a "$p" "$destination/sbin/"
+  done
+  for p in /etc/systemd/system/nut-login.service /etc/systemd/system/nut-metrics.service /etc/systemd/system/nut-notify.service; do
+    [ ! -f "$p" ] || cp -a "$p" "$destination/systemd/"
+  done
+  [ ! -f /etc/sudoers.d/nut-web-maintenance ] || cp -a /etc/sudoers.d/nut-web-maintenance "$destination/sudoers.d/"
+  history_db_tool backup /var/lib/nut-history "$destination/nut-history"
+}
+
+restart_notify_worker() {
+  if grep -q 'def process_one_delivery' /usr/local/bin/nut-notify.py 2>/dev/null; then
+    systemctl restart nut-notify
+  else
+    systemctl stop nut-notify 2>/dev/null || true
+  fi
+}
+
+if [ "${1:-}" = backup ]; then
+  DEST="${2:-/root/nut-manual-backup-$(date +%Y%m%d-%H%M%S)-$$}"
+  create_backup "$DEST"
+  echo "Резервная копия создана и проверена: $DEST"
+  exit 0
+fi
+
+prune_tree() {
+  local source="$1" destination="$2" path relative
+  [ -d "$source" ] && [ -d "$destination" ] || return 0
+  while IFS= read -r -d '' path; do
+    relative="${path#"$destination"/}"
+    if [ ! -e "$source/$relative" ] && [ ! -L "$source/$relative" ]; then
+      rm -rf -- "$path" || return
+    fi
+  done < <(find "$destination" -mindepth 1 -depth -print0)
+}
+
+prune_top_level() {
+  local source="$1" destination="$2" pattern="$3" path name
+  [ -d "$source" ] && [ -d "$destination" ] || return 0
+  while IFS= read -r -d '' path; do
+    name="$(basename "$path")"
+    if [ ! -e "$source/$name" ] && [ ! -L "$source/$name" ]; then
+      rm -rf -- "$path" || return
+    fi
+  done < <(find "$destination" -mindepth 1 -maxdepth 1 -name "$pattern" -print0)
+}
+
+snapshot_file() {
+  local source="$1" destination="$2" temporary="${2}.restore.$$"
+  [ -f "$source" ] || return 0
+  if ! cp -a "$source" "$temporary"; then
+    rm -f "$temporary"
+    return 1
+  fi
+  if ! mv -f "$temporary" "$destination"; then
+    rm -f "$temporary"
+    return 1
+  fi
+}
+
+restore_snapshot() {
+  local source="$1" p
+  if [ -d "$source/nut" ]; then
+    install -d -m 755 /etc/nut || return
+    cp -a "$source/nut/." /etc/nut/ || return
+  fi
+  if [ -d "$source/nginx" ]; then
+    install -d -m 755 /etc/nginx || return
+    cp -a "$source/nginx/." /etc/nginx/ || return
+  fi
+  for p in "$source"/nut-*; do
+    [ ! -f "$p" ] || snapshot_file "$p" "/usr/local/bin/$(basename "$p")" || return
+  done
+  if [ -d "$source/sbin" ]; then
+    for p in "$source/sbin"/nut-*; do
+      [ ! -f "$p" ] || snapshot_file "$p" "/usr/local/sbin/$(basename "$p")" || return
+    done
+  fi
+  if [ -d "$source/systemd" ]; then
+    for p in "$source/systemd"/nut-*.service; do
+      [ ! -f "$p" ] || snapshot_file "$p" "/etc/systemd/system/$(basename "$p")" || return
+    done
+  fi
+  [ ! -f "$source/sudoers.d/nut-web-maintenance" ] || \
+    snapshot_file "$source/sudoers.d/nut-web-maintenance" /etc/sudoers.d/nut-web-maintenance || return
+  if [ "${2:-}" = "--prune" ]; then
+    prune_tree "$source/nut" /etc/nut || return
+    prune_tree "$source/nginx" /etc/nginx || return
+    prune_top_level "$source" /usr/local/bin 'nut-*' || return
+    prune_top_level "$source/sbin" /usr/local/sbin 'nut-*' || return
+    for p in nut-login.service nut-metrics.service nut-notify.service; do
+      [ -e "$source/systemd/$p" ] || rm -f "/etc/systemd/system/$p" || return
+    done
+    [ -e "$source/sudoers.d/nut-web-maintenance" ] || rm -f /etc/sudoers.d/nut-web-maintenance || return
+  fi
+  install -d -o nut -g www-data -m 2750 /var/lib/nut-history || return
+  history_db_tool restore "$source/nut-history" /var/lib/nut-history || return
+  for p in /var/lib/nut-history/*.db; do
+    [ ! -e "$p" ] || { chown nut:www-data "$p" && chmod 660 "$p"; } || return
+  done
+}
+
+validate_restored_configuration() {
+  nginx -t || return
+  if [ -f /etc/sudoers.d/nut-web-maintenance ]; then
+    visudo -cf /etc/sudoers.d/nut-web-maintenance || return
+  fi
+}
+
+stop_dashboard_services() {
+  systemctl stop nut-monitor nut-metrics nut-notify nut-login fcgiwrap.service fcgiwrap.socket 2>/dev/null || true
+}
+
+activate_restored_dashboard() {
+  systemctl daemon-reload || return
+  systemctl start fcgiwrap.socket || return
+  systemctl restart nut-driver-enumerator nut-server nut-monitor nut-login nut-metrics || return
+  restart_notify_worker || return
+  systemctl reload-or-restart nginx || return
+}
+
+rollback_restore() {
+  local original_rc="$1" rollback_rc=0
+  trap - ERR
+  set +e
+  echo "Восстановление прервано (код $original_rc), возвращаю состояние из $PRE" >&2
+  stop_dashboard_services
+  restore_snapshot "$PRE" --prune || rollback_rc=$?
+  if [ "$rollback_rc" -eq 0 ]; then validate_restored_configuration || rollback_rc=$?; fi
+  if [ "$rollback_rc" -eq 0 ]; then activate_restored_dashboard || rollback_rc=$?; fi
+  if [ "$rollback_rc" -eq 0 ]; then check_dashboard || rollback_rc=$?; fi
+  if [ "$rollback_rc" -eq 0 ]; then
+    echo "Автоматический откат завершён и проверен. Pre-restore-копия: $PRE" >&2
+  else
+    echo "ОШИБКА автоматического отката (код $rollback_rc). Восстановите вручную: $PRE" >&2
+  fi
+  exit "$original_rc"
+}
+
+if [ "${1:-}" = restore ]; then
+  SRC="${2:?Укажите каталог резервной копии}"
+  [ -d "$SRC" ] && [ -f "$SRC/manifest.txt" ] && [ -d "$SRC/nut-history" ] || {
+    echo "Некорректный каталог резервной копии: $SRC" >&2; exit 1;
+  }
+  for cmd in python3 systemctl nginx; do command -v "$cmd" >/dev/null || { echo "Не найдено: $cmd"; exit 1; }; done
+  history_db_tool verify "$SRC/nut-history" /var/lib/nut-history
+  PRE="/root/nut-pre-restore-$(date +%Y%m%d-%H%M%S)-$$"
+  create_backup "$PRE"
+  echo "Текущее состояние сохранено: $PRE"
+  stop_dashboard_services
+  trap 'rollback_restore $?' ERR
+  restore_snapshot "$SRC"
+  validate_restored_configuration
+  activate_restored_dashboard
+  check_dashboard
+  trap - ERR
+  echo "Восстановление завершено и проверено. Pre-restore-копия: $PRE"
+  exit 0
+fi
+
+if [ "${1:-}" = node ]; then
+  # на удалённом сервере: sudo bash install-nut.sh node IP_ГЛАВНОГО
+  MAIN="${2:?Укажите IP главного сервера}"
+  for cmd in apt-get ip systemctl upsc; do command -v "$cmd" >/dev/null || { echo "Не найдена команда: $cmd"; exit 1; }; done
+  [ -d /etc/nut ] || { echo "Сначала установите и настройте NUT: /etc/nut отсутствует"; exit 1; }
+  MYIP="$(ip -4 route get "$MAIN" | sed -n 's/.* src \([0-9.]*\).*/\1/p')"
+  [ -n "$MYIP" ] || { echo "Не удалось определить свой IP"; exit 1; }
+  NODE_BK="/root/nut-node-backup-$(date +%Y%m%d-%H%M%S)-$$"
+  mkdir -p "$NODE_BK"
+  cp -a /etc/nut "$NODE_BK/"
+  printf 'version=%s\ncreated=%s\nmain=%s\nnode_ip=%s\n' \
+    "$VERSION" "$(date --iso-8601=seconds)" "$MAIN" "$MYIP" > "$NODE_BK/manifest.txt"
+  NODE_UFW_ADDED=0
+  node_rollback() {
+    rc=$?
+    echo "Обновление узла прервано (код $rc), восстанавливаю конфигурацию из $NODE_BK" >&2
+    cp -a "$NODE_BK/nut/." /etc/nut/
+    if [ "$NODE_UFW_ADDED" = 1 ]; then
+      ufw --force delete allow from "$MAIN" to any port 3493 proto tcp || true
+    fi
+    systemctl restart nut-server 2>/dev/null || true
+    exit "$rc"
+  }
+  trap node_rollback ERR
+  apt-get update
+  apt-get install -y nut
+  sed -i '/^\s*MODE=/d' /etc/nut/nut.conf; setkv /etc/nut/nut.conf "MODE=netserver"
+  setkv /etc/nut/upsd.conf "LISTEN 127.0.0.1 3493"
+  setkv /etc/nut/upsd.conf "LISTEN $MYIP 3493"
+  if ! grep -qE '^\s*\[monuser\]' /etc/nut/upsd.users; then
+    read -rsp "Пароль для monuser (без пробелов и кавычек): " PW; echo
+    [[ "$PW" =~ ^[A-Za-z0-9._-]{8,}$ ]] || { echo "Нужно 8+ символов: A-Z a-z 0-9 . _ -"; exit 1; }
+    printf '\n[monuser]\n    password = %s\n    upsmon secondary\n' "$PW" >> /etc/nut/upsd.users
+  fi
+  if command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then
+    if ! ufw status | grep -F "$MAIN" | grep -qF "3493"; then
+      ufw allow from "$MAIN" to any port 3493 proto tcp
+      NODE_UFW_ADDED=1
+    fi
+  else
+    echo "ufw не активен: ограничьте порт 3493 своим файрволом"
+  fi
+  systemctl restart nut-server
+  systemctl is-active --quiet nut-server
+  trap - ERR
+  echo "Узел обновлён безопасно. Резервная копия: $NODE_BK"
+  echo "ИБП этого сервера:"; upsc -l || echo "Сначала настройте /etc/nut/ups.conf"
+  echo "На главном: sudo bash install-nut.sh add ИМЯ@$MYIP \"Название\""
+  exit 0
+fi
+
+if [ "${1:-}" = add ]; then
+  # на главном сервере: sudo bash install-nut.sh add ups1@192.168.16.20 "Название"
+  UPS="${2:?Укажите имя@IP}"; DESC="${3:-$UPS}"
+  [[ "$UPS" =~ ^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+$ ]] || { echo "Формат: имя@IP"; exit 1; }
+  upsc "$UPS" ups.status >/dev/null || { echo "Нет связи с $UPS"; exit 1; }
+  grep -qF "MONITOR $UPS " /etc/nut/hosts.conf || setkv /etc/nut/hosts.conf "MONITOR $UPS \"${DESC//\"/}\""
+  if ! grep -qF "MONITOR $UPS " /etc/nut/upsmon.conf; then
+    read -rsp "Пароль monuser на удалённом сервере: " PW; echo
+    setkv /etc/nut/upsmon.conf "MONITOR $UPS 0 monuser $PW secondary"
+  fi
+  systemctl restart nut-monitor
+  echo "Добавлен $UPS"
+  exit 0
+fi
+[ -z "${1:-}" ] || { usage; exit 1; }
+
+for cmd in apt-get systemctl ss runuser; do
+  command -v "$cmd" >/dev/null || { echo "Не найдена команда: $cmd"; exit 1; }
+done
+
+PORT="${PORT:-8080}"
+[[ "$PORT" =~ ^[0-9]+$ ]] && (( PORT >= 1 && PORT <= 65535 )) || {
+  echo "PORT должен быть числом от 1 до 65535"; exit 1;
+}
+
+N=/etc/nginx/sites-available/nut
+panel_on_port=0
+if [ -f "$N" ] && grep -qE "^[[:space:]]*listen[[:space:]]+$PORT([[:space:]]|;)" "$N"; then
+  panel_on_port=1
+fi
+
+busy="$(ss -ltnpH "sport = :$PORT")"
+if [ -n "$busy" ]; then
+  if ! grep -q nginx <<<"$busy"; then
+    echo "Порт $PORT занят не nginx, ничего не меняю:"; echo "$busy"; exit 1
+  fi
+  if [ "$panel_on_port" -ne 1 ]; then
+    echo "Порт $PORT уже занят nginx другим сайтом. Выберите другой PORT:"; echo "$busy"; exit 1
+  fi
+  echo "Обнаружена существующая установка панели: выполняется обновление"
+fi
+if [ -f "$N" ] && [ "$panel_on_port" -ne 1 ]; then
+  echo "Конфиг $N уже существует, но не слушает порт $PORT."
+  echo "Ничего не меняю. Укажите текущий PORT панели или измените конфигурацию вручную."
+  exit 1
+fi
+
+BK="/root/nut-backup-$(date +%Y%m%d-%H%M%S)-$$"
+create_backup "$BK"
+trap 'rc=$?; echo "Установка прервана (код $rc). Резервная копия: $BK" >&2; exit "$rc"' ERR
+
+apt-get update
+apt-get install -y nut nut-cgi nginx fcgiwrap curl python3
+
+cat > /etc/nut/upsstats.html <<'HTML_MAIN'
+{{include:dashboard.html}}
+HTML_MAIN
+sed -i "s/__VERSION__/$VERSION/" /etc/nut/upsstats.html
+cat > /etc/nut/upsstats-single.html <<'HTML_ONE'
+{{include:ups.html}}
+HTML_ONE
+chmod 644 /etc/nut/upsstats.html /etc/nut/upsstats-single.html
+
+cat > /usr/local/bin/nut-metrics.py <<'METRICS'
+{{include:metrics.py}}
+METRICS
+cat > /usr/local/bin/nut-notify.py <<'NOTIFY'
+{{include:nut-notify.py}}
+NOTIFY
+cat > /usr/local/bin/nut-telegram.sh <<'TG'
+#!/bin/bash
+if [ "$(id -u)" -eq 0 ]; then
+  exec runuser -u nut -- /usr/bin/python3 /usr/local/bin/nut-notify.py "$@"
+fi
+exec /usr/bin/python3 /usr/local/bin/nut-notify.py "$@"
+TG
+cat > /usr/local/bin/nut-log.py <<'LOG'
+{{include:nut-log.py}}
+LOG
+cat > /usr/local/bin/nut-login.py <<'LOGIN'
+{{include:nut-login.py}}
+LOGIN
+cat > /usr/local/sbin/nut-web-maintenance.py <<'MAINTENANCE_PY'
+{{include:nut-web-maintenance.py}}
+MAINTENANCE_PY
+install -m 755 "$0" /usr/local/sbin/nut-dashboard-installer
+chmod 755 /usr/local/sbin/nut-web-maintenance.py
+install -d -o root -g www-data -m 2770 /var/lib/nut-maintenance
+cat > /etc/sudoers.d/nut-web-maintenance <<'SUDOERS'
+www-data ALL=(root) NOPASSWD: /usr/bin/systemd-run --unit=nut-web-backup --service-type=oneshot --collect --wait /usr/local/sbin/nut-web-maintenance.py backup, /usr/bin/systemd-run --unit=nut-web-ups --service-type=oneshot --collect --wait /usr/local/sbin/nut-web-maintenance.py ups, /usr/bin/systemd-run --unit=nut-web-restore --service-type=oneshot --collect --no-block /usr/local/sbin/nut-web-maintenance.py restore
+SUDOERS
+chmod 440 /etc/sudoers.d/nut-web-maintenance
+visudo -cf /etc/sudoers.d/nut-web-maintenance
+chmod 755 /usr/local/bin/nut-telegram.sh /usr/local/bin/nut-log.py /usr/local/bin/nut-metrics.py /usr/local/bin/nut-notify.py
+install -d -o nut -g www-data -m 2750 /var/lib/nut-history
+for f in /var/lib/nut-history/*.db /var/lib/nut-history/*.db-wal /var/lib/nut-history/*.db-shm; do
+  [ ! -e "$f" ] || { chown nut:www-data "$f"; chmod 660 "$f"; }
+done
+if [ ! -f /etc/nut/metrics.conf ]; then
+  cat > /etc/nut/metrics.conf <<'METRICS_CONF'
+NUT_POLL_INTERVAL=30
+NUT_POLL_WORKERS=4
+NUT_RETENTION_DAYS=35
+NUT_EVENTS_RETENTION_DAYS=90
+NUT_NOTIFY_RETENTION_DAYS=90
+NUT_NOTIFY_MAX_ATTEMPTS=5
+NUT_NOTIFY_RETRY_BASE=30
+METRICS_CONF
+fi
+setkv /etc/nut/metrics.conf "NUT_POLL_WORKERS=4"
+setkv /etc/nut/metrics.conf "NUT_EVENTS_RETENTION_DAYS=90"
+setkv /etc/nut/metrics.conf "NUT_NOTIFY_RETENTION_DAYS=90"
+setkv /etc/nut/metrics.conf "NUT_NOTIFY_MAX_ATTEMPTS=5"
+setkv /etc/nut/metrics.conf "NUT_NOTIFY_RETRY_BASE=30"
+chown root:root /etc/nut/metrics.conf
+chmod 644 /etc/nut/metrics.conf
+
+if [ ! -f /etc/nut/telegram.conf ]; then
+  printf 'TOKEN=""\nCHAT_ID=""\nPROXY=""\n' > /etc/nut/telegram.conf
+fi
+chown root:nut /etc/nut/telegram.conf; chmod 640 /etc/nut/telegram.conf
+
+[ -f /etc/nut/webauth.json ] || python3 /usr/local/bin/nut-login.py --setpass
+chown root:www-data /etc/nut/webauth.json; chmod 640 /etc/nut/webauth.json
+cat > /etc/systemd/system/nut-metrics.service <<'METRICS_UNIT'
+{{include:metrics-unit.service}}
+METRICS_UNIT
+cat > /etc/systemd/system/nut-notify.service <<'NOTIFY_UNIT'
+{{include:notify-unit.service}}
+NOTIFY_UNIT
+cat > /etc/systemd/system/nut-login.service <<'UNIT'
+{{include:unit.service}}
+UNIT
+systemctl daemon-reload
+systemctl enable nut-login nut-metrics nut-notify fcgiwrap.socket
+systemctl start fcgiwrap.socket
+systemctl restart nut-metrics nut-notify
+systemctl restart nut-login
+
+N=/etc/nginx/sites-available/nut
+if [ -f "$N" ]; then
+  echo "Конфиг nginx $N уже есть, оставляю его"
+else
+cat > "$N" <<'NGX'
+{{include:ngx.conf}}
+NGX
+  sed -i "s/__PORT__/$PORT/" "$N"
+  ln -sf "$N" /etc/nginx/sites-enabled/nut
+fi
+
+# Маршруты обслуживания; сессия и CSRF проверяются nut-login.py.
+cat > /etc/nginx/nut-maintenance-locations.conf <<'NGX_MAINTENANCE'
+location = /nut-maintenance { proxy_pass http://127.0.0.1:8099; }
+location = /nut-backup { proxy_pass http://127.0.0.1:8099; proxy_read_timeout 180s; }
+location = /nut-names { proxy_pass http://127.0.0.1:8099; }
+location = /nut-ups { proxy_pass http://127.0.0.1:8099; proxy_set_header X-Real-IP $remote_addr; proxy_read_timeout 160s; }
+location = /nut-restore {
+    client_max_body_size 128m;
+    proxy_request_buffering off;
+    proxy_pass http://127.0.0.1:8099;
+}
+NGX_MAINTENANCE
+if ! grep -qF 'include /etc/nginx/nut-maintenance-locations.conf;' "$N"; then
+  sed -i '/^[[:space:]]*server_name[[:space:]]/a\    include /etc/nginx/nut-maintenance-locations.conf;' "$N"
+fi
+
+# Защитные заголовки и ограничение перебора пароля применяются и при обновлении.
+cat > /etc/nginx/nut-security-headers.conf <<'NGX_HEADERS'
+add_header X-Content-Type-Options "nosniff" always;
+add_header X-Frame-Options "DENY" always;
+add_header Referrer-Policy "no-referrer" always;
+add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'" always;
+NGX_HEADERS
+if ! grep -qF 'include /etc/nginx/nut-security-headers.conf;' "$N"; then
+  sed -i '/^[[:space:]]*server_name[[:space:]]/a\    include /etc/nginx/nut-security-headers.conf;' "$N"
+fi
+# Удаляем прежний nginx rate limit: в однострочном location он мог оказаться на уровне server.
+# Теперь только приложение учитывает неудачные POST-попытки по реальному IP.
+rm -f /etc/nginx/conf.d/nut-login-limit.conf
+sed -i -E '/^[[:space:]]*#?[[:space:]]*limit_req[[:space:]]+zone=nut_login/d; /^[[:space:]]*limit_req_status[[:space:]]+429;/d' "$N"
+sed -i -E 's#^([[:space:]]*)location = /nut-login[[:space:]]*\{[[:space:]]*proxy_pass http://127.0.0.1:8099;[[:space:]]*\}#\1location = /nut-login   { proxy_pass http://127.0.0.1:8099; proxy_set_header X-Real-IP $remote_addr; }#' "$N"
+nginx -t
+systemctl enable nginx
+systemctl reload-or-restart nginx
+
+M=/etc/nut/upsmon.conf
+if grep -qE '^\s*NOTIFYCMD\s' "$M" && ! grep -qE '^\s*NOTIFYCMD\s+/usr/local/bin/nut-telegram.sh' "$M"; then
+  echo "В upsmon.conf уже есть другой NOTIFYCMD, оставляю его"
+elif ! grep -qE '^\s*NOTIFYCMD\s' "$M"; then
+  echo "NOTIFYCMD /usr/local/bin/nut-telegram.sh" >> "$M"
+fi
+for e in ONBATT ONLINE LOWBATT COMMBAD COMMOK NOCOMM REPLBATT; do
+  grep -qE "^\s*NOTIFYFLAG\s+$e\s" "$M" || echo "NOTIFYFLAG $e SYSLOG+EXEC" >> "$M"
+done
+systemctl try-restart nut-monitor || echo "Проверьте nut-monitor"
+
+enable_ssl
+printf '%s\n' "$VERSION" > "$VERSION_FILE"
+chmod 644 "$VERSION_FILE"
+trap - ERR
+echo "Готово: NUT Web Dashboard $VERSION. Копии старых файлов: $BK"
+echo "Проверка: sudo bash install-nut.sh check"
+echo "Страница: https://IP_СЕРВЕРА:$PORT"
+echo "Вручную: nut.conf, ups.conf, hosts.conf, upsd.users, MONITOR в upsmon.conf, telegram.conf, metrics.conf"
