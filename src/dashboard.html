@@ -276,7 +276,7 @@ function setupHistory(u){
       if(!drawn){status.textContent='В выбранном периоде нет числовых метрик';return}
       status.hidden=true;
     }).catch(function(){
-      if(ticket===serial)status.textContent='Не удалось загрузить серверную историю';
+      if(ticket!==serial)status.textContent='Не удалось загрузить серверную историю';
     });
   }
   buttons.forEach(function(b){b.addEventListener('click',function(){load(b.dataset.range)})});
@@ -684,7 +684,7 @@ function setupExtra(){
   tg.querySelectorAll('[data-a]').forEach(function(b){b.addEventListener('click',function(){
     var data={action:b.dataset.a,no_proxy:input('no_proxy').checked};
     ['token','chat_id','proxy','admin_password'].forEach(function(n){data[n]=input(n).value.trim()});
-    status.textContent='Выполняю…';
+    status.textContent='Выполняю…';status.className='maintenance-status';
     send(data).then(function(p){status.textContent=p.message;status.className='maintenance-status success';input('token').value=input('proxy').value='';load()})
       .catch(function(e){status.textContent=e.message;status.className='maintenance-status error'});
   })});
