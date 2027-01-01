@@ -3,7 +3,7 @@
 set -euo pipefail
 [ "$EUID" -eq 0 ] || { echo "Запустите через sudo"; exit 1; }
 
-VERSION="0.13.1"
+VERSION="0.13.2"
 VERSION_FILE=/etc/nut/web-dashboard-version
 
 usage() {
@@ -1437,6 +1437,7 @@ document.addEventListener('click',function(e){if(e.target.closest('[data-tab],#r
   function load(){
     fetch('/nut-names',{cache:'no-store'}).then(function(r){if(!r.ok)throw 0;return r.json()}).then(function(p){
       names={ups:p.ups||{},node:p.node||{}};apply();
+      try{localStorage.setItem('nut-names',JSON.stringify(names))}catch(e){}
     }).catch(function(){});
   }
   var bar=document.querySelector('.bar-ux');
@@ -1447,7 +1448,9 @@ document.addEventListener('click',function(e){if(e.target.closest('[data-tab],#r
     main.insertBefore(box,document.querySelector('footer'));
     box.hidden=true;editor=box.lastChild;
   }
-  load();setInterval(apply,1000);
+  try{names=JSON.parse(localStorage.getItem('nut-names'))||names}catch(e){}
+  new MutationObserver(apply).observe(document.querySelector('main'),{childList:true,subtree:true,characterData:true});
+  apply();load();setInterval(load,30000);
 })();
 </script>
 </body>
@@ -2084,6 +2087,7 @@ document.addEventListener('click',function(e){if(e.target.closest('[data-tab],#r
   function load(){
     fetch('/nut-names',{cache:'no-store'}).then(function(r){if(!r.ok)throw 0;return r.json()}).then(function(p){
       names={ups:p.ups||{},node:p.node||{}};apply();
+      try{localStorage.setItem('nut-names',JSON.stringify(names))}catch(e){}
     }).catch(function(){});
   }
   var bar=document.querySelector('.bar-ux');
@@ -2094,7 +2098,9 @@ document.addEventListener('click',function(e){if(e.target.closest('[data-tab],#r
     main.insertBefore(box,document.querySelector('footer'));
     box.hidden=true;editor=box.lastChild;
   }
-  load();setInterval(apply,1000);
+  try{names=JSON.parse(localStorage.getItem('nut-names'))||names}catch(e){}
+  new MutationObserver(apply).observe(document.querySelector('main'),{childList:true,subtree:true,characterData:true});
+  apply();load();setInterval(load,30000);
 })();
 </script>
 </body>
