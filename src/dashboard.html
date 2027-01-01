@@ -276,7 +276,7 @@ function setupHistory(u){
       if(!drawn){status.textContent='В выбранном периоде нет числовых метрик';return}
       status.hidden=true;
     }).catch(function(){
-      if(ticket!==serial)status.textContent='Не удалось загрузить серверную историю';
+      if(ticket===serial)status.textContent='Не удалось загрузить серверную историю';
     });
   }
   buttons.forEach(function(b){b.addEventListener('click',function(){load(b.dataset.range)})});
