@@ -3,7 +3,7 @@
 set -euo pipefail
 [ "$EUID" -eq 0 ] || { echo "Запустите через sudo"; exit 1; }
 
-VERSION="0.13.0"
+VERSION="0.13.1"
 VERSION_FILE=/etc/nut/web-dashboard-version
 
 usage() {
@@ -1104,7 +1104,7 @@ function setupJournal(){
   }
   function loadEvents(){
     var ticket=++eventsSerial;
-    return fetch('/nut-history?journal=1&limit=100'+suffix).then(function(r){
+    return fetch('/nut-history?journal=1&limit=100'+suffix,{cache:'no-store'}).then(function(r){
       if(!r.ok)throw new Error('HTTP '+r.status);return r.json();
     }).then(function(payload){
       if(ticket!==eventsSerial)return;
@@ -1119,7 +1119,7 @@ function setupJournal(){
   }
   function loadDeliveries(){
     var ticket=++deliveriesSerial;
-    return fetch('/nut-history?telegram=1&limit=50'+suffix).then(function(r){
+    return fetch('/nut-history?telegram=1&limit=50'+suffix,{cache:'no-store'}).then(function(r){
       if(!r.ok)throw new Error('HTTP '+r.status);return r.json();
     }).then(function(payload){if(ticket!==deliveriesSerial)return;latest=payload.notifications||[];deliveryStatus.hidden=true;drawDeliveries()})
       .catch(function(){if(ticket===deliveriesSerial){deliveryStatus.hidden=false;deliveryStatus.textContent='Не удалось загрузить журнал Telegram'}});
@@ -1378,7 +1378,11 @@ setInterval(function(){
   if(document.hidden)return;
   document.querySelectorAll('.ups[data-ups]').forEach(function(u){if(u.historyReload)u.historyReload()});
 },60000);
-setInterval(function(){if(!document.hidden&&journalReload)journalReload()},30000);
+function freshJournal(){if(!document.hidden&&journalReload)journalReload()}
+setInterval(freshJournal,10000);
+document.addEventListener('visibilitychange',freshJournal);
+window.addEventListener('focus',freshJournal);
+document.addEventListener('click',function(e){if(e.target.closest('[data-tab],#refresh-now'))freshJournal()});
 </script>
 <script>
 (function(){
@@ -1913,7 +1917,7 @@ function setupJournal(){
   }
   function loadEvents(){
     var ticket=++eventsSerial;
-    return fetch('/nut-history?journal=1&limit=100'+suffix).then(function(r){
+    return fetch('/nut-history?journal=1&limit=100'+suffix,{cache:'no-store'}).then(function(r){
       if(!r.ok)throw new Error('HTTP '+r.status);return r.json();
     }).then(function(payload){
       if(ticket!==eventsSerial)return;
@@ -1928,7 +1932,7 @@ function setupJournal(){
   }
   function loadDeliveries(){
     var ticket=++deliveriesSerial;
-    return fetch('/nut-history?telegram=1&limit=50'+suffix).then(function(r){
+    return fetch('/nut-history?telegram=1&limit=50'+suffix,{cache:'no-store'}).then(function(r){
       if(!r.ok)throw new Error('HTTP '+r.status);return r.json();
     }).then(function(payload){if(ticket!==deliveriesSerial)return;latest=payload.notifications||[];deliveryStatus.hidden=true;drawDeliveries()})
       .catch(function(){if(ticket===deliveriesSerial){deliveryStatus.hidden=false;deliveryStatus.textContent='Не удалось загрузить журнал Telegram'}});
@@ -2021,7 +2025,11 @@ setInterval(function(){
   if(document.hidden)return;
   document.querySelectorAll('.ups[data-ups]').forEach(function(u){if(u.historyReload)u.historyReload()});
 },60000);
-setInterval(function(){if(!document.hidden&&journalReload)journalReload()},30000);
+function freshJournal(){if(!document.hidden&&journalReload)journalReload()}
+setInterval(freshJournal,10000);
+document.addEventListener('visibilitychange',freshJournal);
+window.addEventListener('focus',freshJournal);
+document.addEventListener('click',function(e){if(e.target.closest('[data-tab],#refresh-now'))freshJournal()});
 </script>
 <script>
 (function(){
