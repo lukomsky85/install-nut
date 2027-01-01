@@ -1,0 +1,790 @@
+<!-- upsstats: шаблон "энергоячейка". Внимание: в CSS/JS нельзя использовать символ "собака" -->
+@TEMPC@
+@UPSSTATSPATH upsstats.cgi@
+@UPSIMAGEPATH upsimage.cgi@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Мониторинг ИБП</title><link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%230e2233'/><path d='M18 3 7 18h8l-2 11 12-16h-8z' fill='%233df5b0'/></svg>">
+<style>
+:root{--bg:#07131f;--panel:#0e2233;--line:#1d3b52;--text:#eaf6ff;--muted:#86a6bd;--c:#3df5b0}
+*{box-sizing:border-box;margin:0;padding:0}
+[hidden]{display:none!important}
+body{font:16px/1.5 "Segoe UI",system-ui,Roboto,sans-serif;color:var(--text);min-height:100vh;padding:clamp(16px,4vw,48px);
+ background:radial-gradient(circle at 50% -10%,#17405c,transparent 60%),var(--bg)}
+main{max-width:980px;margin:auto}
+header{display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;align-items:end;margin-bottom:28px}
+h1{font-size:clamp(24px,4vw,36px);font-weight:300;letter-spacing:-.02em}
+.date{color:var(--muted);font-variant-numeric:tabular-nums}
+.ups{--c:#3df5b0;background:linear-gradient(160deg,#122b40,var(--panel) 55%);border:1px solid var(--line);border-top:3px solid var(--c);
+ border-radius:24px;padding:clamp(18px,3vw,32px);margin-bottom:24px;box-shadow:0 24px 60px #0007}
+.top{display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;align-items:center}
+.name a{color:var(--text);font-size:22px;font-weight:600;text-decoration:none}
+.name a:hover,.name a:focus-visible,footer a:hover{color:var(--c);text-decoration:underline}
+.model{color:var(--muted);font-size:14px}
+.badge{display:flex;align-items:center;gap:10px;color:var(--c);border:1px solid var(--c);border-radius:99px;padding:6px 16px;font-weight:600}
+.dot{width:9px;height:9px;border-radius:50%;background:var(--c);box-shadow:0 0 12px 3px var(--c)}
+.body{display:flex;flex-wrap:wrap;gap:32px;align-items:center;margin-top:28px}
+.ring{--p:0;width:220px;height:220px;margin:auto;border-radius:50%;display:grid;place-items:center;
+ background:radial-gradient(closest-side,var(--panel) 80%,transparent 81% 99%,var(--panel)),conic-gradient(var(--c) calc(var(--p)*1%),#1a3348 0);
+ filter:drop-shadow(0 0 18px #0008)}
+.ring div{text-align:center;color:var(--muted);font-size:14px}
+.ring b{display:block;color:var(--text);font-size:56px;font-weight:200;line-height:1.1;font-variant-numeric:tabular-nums}
+.stats{flex:1;min-width:250px;display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));column-gap:28px}
+.s{padding:14px 0;border-bottom:1px solid var(--line)}
+.s span{display:block;color:var(--muted);font-size:14px}
+.s b{font-size:28px;font-weight:400;font-variant-numeric:tabular-nums}
+.s small{font-size:15px;color:var(--muted);margin-left:4px}
+.bar{height:5px;background:#1a3348;border-radius:9px;overflow:hidden;margin-top:6px}
+.bar i{display:block;height:100%;width:0;background:var(--c)}
+footer{text-align:center;color:var(--muted);font-size:13px}
+footer a{color:var(--muted)}
+.charts{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px;margin-top:24px}
+.chart{color:var(--muted);font-size:13px}
+.chart svg{display:block;width:100%;height:80px;margin-top:4px;background:#0a1b2a;border-radius:8px}
+.chart path{fill:none;stroke:var(--c);stroke-width:2;stroke-linecap:round;vector-effect:non-scaling-stroke}
+.history{margin-top:24px}
+.history-head{display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;align-items:center;margin-bottom:12px;color:var(--muted);font-size:14px}
+.range-switch{display:flex;flex-wrap:wrap;gap:6px}
+.range-switch button{border:1px solid var(--line);border-radius:99px;padding:5px 12px;background:#0a1b2a;color:var(--muted);font:inherit;cursor:pointer}
+.range-switch button:hover,.range-switch button:focus-visible{border-color:var(--c);color:var(--text);outline:none}
+.range-switch button[aria-pressed="true"]{border-color:var(--c);color:var(--c)}
+.chart-status{margin:10px 0;color:var(--muted);font-size:13px}
+.section-title{display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;align-items:center;margin:0 0 14px;color:var(--muted);font-size:13px}
+.section-title h2{margin:0;color:var(--text);font-size:20px;font-weight:500}
+.fleet-summary{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));padding:0;overflow:hidden}
+.summary-item{padding:18px 20px;border-right:1px solid var(--line)}
+.summary-item:last-child{border-right:0}
+.summary-item span{display:block;color:var(--muted);font-size:13px}
+.summary-item b{display:block;margin-top:4px;font-size:28px;font-weight:400;font-variant-numeric:tabular-nums}
+.node-row{display:grid;grid-template-columns:minmax(0,1fr) auto auto auto;gap:16px;align-items:center;padding:12px 0;border-bottom:1px solid var(--line)}
+.node-row:last-child{border-bottom:0}
+.node-host{font-weight:600;overflow-wrap:anywhere}
+.node-meta{color:var(--muted);font-size:13px;white-space:nowrap}
+.node-state{font-weight:600;white-space:nowrap}
+.node-state.online{color:#3df5b0}.node-state.degraded,.node-state.stale{color:#ffc247}.node-state.offline{color:#ff5d6c}
+.compact{padding:16px 20px;margin-bottom:12px}
+.compact-main{display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;align-items:center}
+.compact-metrics{display:flex;gap:36px;margin-top:12px}
+.compact-metrics>div{min-width:100px}
+.compact-metrics span{display:block;color:var(--muted);font-size:12px}
+.compact-metrics b{font-size:24px;font-weight:400;font-variant-numeric:tabular-nums}
+.compact-metrics small{margin-left:4px;color:var(--muted)}
+.compact-bar{margin-top:10px}
+.ups.is-stale .compact-metrics{opacity:.62}
+.panel{background:linear-gradient(160deg,#122b40,var(--panel) 55%);border:1px solid var(--line);border-radius:24px;padding:clamp(18px,3vw,32px);margin-bottom:24px}
+.journal-tabs{margin-bottom:16px}
+.telegram-log h2{font-size:20px;font-weight:500}
+.telegram-log label{display:flex;align-items:center;gap:8px}
+.telegram-log select{border:1px solid var(--line);border-radius:9px;padding:7px 10px;background:#0a1b2a;color:var(--text);font:inherit}
+.delivery-list{overflow-x:auto}
+.delivery-table{width:100%;border-collapse:collapse;text-align:left;font-size:13px}
+.delivery-table th,.delivery-table td{padding:10px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+.delivery-table th{color:var(--muted);font-weight:500}
+.delivery-table td:last-child{max-width:260px;overflow-wrap:anywhere}
+.delivery-status{font-weight:600}
+.delivery-status.sent{color:#3df5b0}.delivery-status.failed{color:#ff5d6c}.delivery-status.pending,.delivery-status.sending{color:#ffc247}.delivery-status.skipped{color:#86a6bd}
+#live-status{display:block;margin-top:6px}
+.maintenance-note{color:var(--muted);font-size:13px;max-width:760px}
+.maintenance-actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:16px}
+.maintenance-button{border:1px solid var(--line);border-radius:10px;padding:10px 16px;background:#0a1b2a;color:var(--text);font:inherit;cursor:pointer}
+.maintenance-button:hover,.maintenance-button:focus-visible{border-color:var(--c);outline:none}
+.maintenance-button:disabled{opacity:.55;cursor:wait}
+.maintenance-button.restore{border-color:#80652d}
+.maintenance-status{min-height:20px;margin-top:12px;color:var(--muted);font-size:13px;overflow-wrap:anywhere}
+.maintenance-status.error{color:#ff5d6c}.maintenance-status.success{color:#3df5b0}
+
+.freshness{margin-top:18px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;color:var(--muted);background:#0a1b2a}
+.ups.is-stale .stats,.ups.is-stale .ring{opacity:.62}
+</style>
+<style media="(max-width:600px)">
+ body{padding:12px}
+ main{width:100%}
+ header{align-items:flex-start;margin-bottom:18px}
+ .fleet-summary{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .summary-item{padding:14px}
+ .summary-item:nth-child(2){border-right:0}
+ .summary-item:nth-child(-n+2){border-bottom:1px solid var(--line)}
+ .summary-item b{font-size:24px}
+ .node-row{grid-template-columns:minmax(0,1fr) auto;gap:6px 12px}
+ .compact-metrics{gap:20px}
+ .compact-metrics>div{min-width:0;flex:1}
+ .ups,.panel{padding:16px;border-radius:18px}
+ .top{align-items:flex-start}
+ .name a{font-size:18px}
+ .badge{max-width:100%;padding:6px 10px;font-size:12px;gap:7px}
+ .body{gap:20px;margin-top:20px}
+ .ring{width:180px;height:180px}
+ .ring b{font-size:46px}
+ .stats{flex:1 0 100%;width:100%;min-width:0;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:14px}
+ .s{padding:11px 0;min-width:0}
+ .s b{font-size:22px;overflow-wrap:anywhere}
+ .s small{font-size:13px}
+ .history-head{align-items:flex-start}
+ .range-switch{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%}
+ .range-switch button{min-height:38px;padding:7px 10px}
+ .charts{grid-template-columns:1fr}
+ .telegram-log .history-head{display:block}
+ .telegram-log label{margin-top:12px;justify-content:space-between}
+ .delivery-list{overflow:visible}
+ .delivery-table,.delivery-table tbody,.delivery-table tr,.delivery-table td{display:block;width:100%}
+ .delivery-table{min-width:0}
+ .delivery-table thead{display:none}
+ .delivery-table tr{padding:10px 0;border-bottom:1px solid var(--line)}
+ .delivery-table td{padding:4px 0;border:0;max-width:none}
+ .delivery-table td[data-label]::before{content:attr(data-label);display:block;color:var(--muted);font-size:11px;margin-bottom:2px}
+ .freshness{font-size:14px}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <h1>Мониторинг ИБП</h1>
+  <div class="date">@DATE %d.%m.%Y %H:%M:%S@</div>
+  <a href="/nut-logout" style="color:#eaf6ff;border:1px solid #1d3b52;border-radius:99px;padding:6px 18px;text-decoration:none">Выйти</a>
+</header>
+
+<section class="panel fleet-summary" aria-label="Сводка">
+  <div class="summary-item"><span>Онлайн</span><b id="summary-online">—</b></div>
+  <div class="summary-item"><span>От батареи</span><b id="summary-battery">—</b></div>
+  <div class="summary-item"><span>Требуют внимания</span><b id="summary-attention">—</b></div>
+  <div class="summary-item"><span>Узлы онлайн</span><b id="summary-nodes">—</b></div>
+</section>
+<section class="panel nodes-panel">
+  <div class="section-title"><h2>Узлы</h2><span>Состояние и время ответа</span></div>
+  <div id="node-list" class="node-list"><div class="chart-status" role="status">Загрузка…</div></div>
+</section>
+<div class="section-title"><h2>ИБП</h2><span>Нажмите на устройство для подробностей</span></div>
+@FOREACHUPS@
+<section class="ups compact" data-ups="@HOST@">
+  <div class="compact-main">
+    <div>
+      <div class="name">@HOSTLINK@</div>
+      <div class="model">@VAR ups.model@</div>
+    </div>
+    <div class="badge" data-status="@VAR ups.status@" data-driver-state="@VAR driver.state@"><i class="dot"></i><span>@STATUS@</span></div>
+  </div>
+  <div class="compact-metrics">
+    <div><span>Заряд</span><b class="charge">@IFSUPP battery.charge@@VAR battery.charge@@ELSE@—@ENDIF@</b><small>%</small></div>
+    <div><span>Нагрузка</span><b class="load">@IFSUPP ups.load@@VAR ups.load@@ELSE@—@ENDIF@</b><small>%</small></div>
+  </div>
+  <div class="bar compact-bar"><i></i></div>
+  <div class="freshness" role="status" aria-live="polite" hidden></div>
+</section>
+@ENDFOR@
+<footer>Network UPS Tools @VERSION@<br>Автообновление через <span id="t">10</span> с. <a href="upsstats.cgi" id="refresh-now">Обновить сейчас</a> <span id="live-status" aria-live="polite"></span></footer>
+</main>
+<script>
+function nutClassify(rawStatus,driverState,charge){
+  var raw=String(rawStatus||'').trim(),upper=raw.toUpperCase();
+  var driver=String(driverState||'').trim().toLowerCase();
+  var flags=upper?upper.split(/\s+/):[],has=function(f){return flags.indexOf(f)>-1};
+  var value=Number(charge),hasCharge=isFinite(value);
+  function result(kind,label,color,note){return {kind:kind,label:label,color:color,note:note||'',stale:!!note}}
+  if(driver.indexOf('reconnect')!==-1||has('DATASTALE')||has('STALE'))
+    return result('stale','УСТАРЕВШИЕ ДАННЫЕ','#ffc247','NUT сообщает, что данные устарели. Последние значения показаны только для справки.');
+  if(driver==='stopped'||has('NOCOMM')||has('COMMBAD')||!flags.length||/NOT SUPPORTED|NOT AVAILABLE|DRIVER NOT CONNECTED|ERROR|UNKNOWN/.test(upper))
+    return result('nocomm','НЕТ СВЯЗИ','#86a6bd','Нет связи с драйвером ИБП. Проверьте службу NUT и подключение устройства.');
+  if(has('OFF'))return result('off','ВЫКЛЮЧЕН','#ff5d6c');
+  if(has('RB'))return result('replace','ЗАМЕНИТЕ БАТАРЕЮ','#ff5d6c');
+  if(has('FSD')||has('LB')||(hasCharge&&value<20))return result('low','НИЗКИЙ ЗАРЯД','#ff5d6c');
+  if(has('OVER'))return result('overload','ПЕРЕГРУЗКА','#ff5d6c');
+  if(has('OB')||has('DISCHRG'))return result('onbattery','ОТ БАТАРЕИ','#ffc247');
+  if(has('OL'))return result('online','ONLINE','#3df5b0');
+  return result('unknown','НЕТ ДАННЫХ','#86a6bd','NUT вернул неизвестное состояние: '+raw);
+}
+function renderUps(u,state){
+  var badge=u.querySelector('.badge');
+  u.style.setProperty('--c',state.color);
+  u.classList.toggle('is-stale',state.stale);
+  badge.dataset.kind=state.kind;
+  badge.querySelector('span').textContent=state.label;
+  badge.title='ups.status: '+(badge.dataset.status||'—')+'\ndriver.state: '+(badge.dataset.driverState||'—');
+  var note=u.querySelector('.freshness');
+  if(note){note.hidden=!state.note;note.textContent=state.note}
+}
+document.querySelectorAll('.ups[data-ups]').forEach(function(u){
+  var badge=u.querySelector('.badge');
+  var charge=parseFloat(u.querySelector('.charge').textContent);
+  var load=parseFloat(u.querySelector('.load').textContent);
+  var state=nutClassify(badge.dataset.status,badge.dataset.driverState,charge);
+  renderUps(u,state);
+  u.querySelectorAll('.s').forEach(function(s){
+    var v=s.querySelector('b').textContent.trim();
+    if(v==='—'||v==='00:00:00'||v==='Not supported')s.style.display='none';
+  });
+  var m=u.querySelector('.model');
+  if(m&&m.textContent.trim()==='Not supported')m.style.display='none';
+  var ring=u.querySelector('.ring');if(ring)ring.style.setProperty('--p',charge||0);
+  var bar=u.querySelector('.bar i');if(bar)bar.style.width=Math.min(load||0,100)+'%';
+  if(state.kind==='onbattery'&&!window.matchMedia('(prefers-reduced-motion: reduce)').matches)
+    u.querySelector('.dot').animate([{opacity:1},{opacity:.2},{opacity:1}],{duration:1200,iterations:Infinity});
+});
+function chart(box,title,unit,samples,i,start,end,bucket){
+  var pts=samples.filter(function(r){return typeof r[i]==='number'&&isFinite(r[i])});
+  if(!pts.length)return false;
+  var vals=pts.map(function(r){return r[i]});
+  var lo=Math.min.apply(null,vals),hi=Math.max.apply(null,vals),pad=(hi-lo)*0.1||1;
+  var span=Math.max(1,end-start),prev=null,d='';
+  pts.forEach(function(r){
+    var x=Math.max(0,Math.min(300,(r[0]-start)/span*300));
+    var y=80-(r[i]-lo+pad)/(hi-lo+2*pad)*80;
+    d+=(prev===null||r[0]-prev>bucket*2.5?'M':'L')+x.toFixed(1)+' '+y.toFixed(1)+'h0.1';
+    prev=r[0];
+  });
+  var el=document.createElement('div'),label=document.createElement('div');
+  el.className='chart';
+  label.textContent=title+': от '+Number(lo.toFixed(2))+' до '+Number(hi.toFixed(2))+' '+unit;
+  var svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+  svg.setAttribute('viewBox','0 0 300 80');svg.setAttribute('preserveAspectRatio','none');
+  var path=document.createElementNS('http://www.w3.org/2000/svg','path');
+  path.setAttribute('d',d);svg.appendChild(path);
+  el.appendChild(label);el.appendChild(svg);box.appendChild(el);
+  return true;
+}
+function setupHistory(u){
+  var ups=u.dataset.ups;
+  if(!ups)return;
+  var ranges={'2h':'2 часа','24h':'Сутки','7d':'Неделя','30d':'Месяц'};
+  var wrap=document.createElement('div');wrap.className='history';
+  wrap.innerHTML='<div class="history-head"><span>Серверная история</span><div class="range-switch" role="group" aria-label="Период графиков">'+
+    Object.keys(ranges).map(function(r){return '<button type="button" data-range="'+r+'" aria-pressed="false">'+ranges[r]+'</button>'}).join('')+
+    '</div></div><div class="chart-status" role="status">Загрузка…</div><div class="charts"></div>';
+  u.appendChild(wrap);
+  var box=wrap.querySelector('.charts'),status=wrap.querySelector('.chart-status'),serial=0,selected='2h';
+  var buttons=Array.prototype.slice.call(wrap.querySelectorAll('[data-range]'));
+  function load(range){
+    if(!range)range=selected;
+    if(!ranges[range])range='2h';
+    selected=range;
+    try{sessionStorage.setItem('nut-chart-range:'+ups,range)}catch(e){}
+    buttons.forEach(function(b){b.setAttribute('aria-pressed',String(b.dataset.range===range))});
+    var ticket=++serial;box.textContent='';status.hidden=false;status.textContent='Загрузка…';
+    fetch('/nut-history?ups='+encodeURIComponent(ups)+'&range='+encodeURIComponent(range)).then(function(r){
+      if(!r.ok)throw new Error('HTTP '+r.status);
+      return r.json();
+    }).then(function(payload){
+      if(ticket!==serial)return;
+      var samples=payload.samples||[],start=Number(payload.start),end=Number(payload.end),bucket=Number(payload.bucket);
+      if(!samples.length){status.textContent='Нет серверных данных за выбранный период';return}
+      var drawn=0;
+      [['Нагрузка','%'],['Заряд','%'],['Вход','В'],['Выход','В'],['Температура','°C']].forEach(function(m,k){
+        if(chart(box,m[0],m[1],samples,k+1,start,end,bucket))drawn++;
+      });
+      if(!drawn){status.textContent='В выбранном периоде нет числовых метрик';return}
+      status.hidden=true;
+    }).catch(function(){
+      if(ticket===serial)status.textContent='Не удалось загрузить серверную историю';
+    });
+  }
+  buttons.forEach(function(b){b.addEventListener('click',function(){load(b.dataset.range)})});
+  var initial='2h';
+  try{initial=sessionStorage.getItem('nut-chart-range:'+ups)||initial}catch(e){}
+  load(initial);
+  u.historyReload=function(){load(selected)};
+}
+document.querySelectorAll('.ups[data-ups]:not(.compact)').forEach(setupHistory);
+function metricText(value,digits){
+  if(value===null||value===undefined||!isFinite(Number(value)))return '—';
+  return String(Number(Number(value).toFixed(digits)));
+}
+function setStat(u,label,value,digits){
+  u.querySelectorAll('.s').forEach(function(s){
+    if(s.querySelector('span').textContent!==label)return;
+    var text=metricText(value,digits);s.querySelector('b').textContent=text;
+    s.style.display=text==='—'?'none':'';
+  });
+}
+function runtimeText(value){
+  var seconds=Number(value);
+  if(!isFinite(seconds)||seconds<0)return '—';
+  seconds=Math.floor(seconds);
+  var h=String(Math.floor(seconds/3600)).padStart(2,'0');
+  var m=String(Math.floor(seconds%3600/60)).padStart(2,'0');
+  var s=String(seconds%60).padStart(2,'0');
+  return h+':'+m+':'+s;
+}
+function updateFleetSummary(nodes,serverTime,staleAfter){
+  var online=0,battery=0,attention=0;
+  document.querySelectorAll('.ups[data-ups]').forEach(function(u){
+    var kind=u.querySelector('.badge').dataset.kind;
+    if(kind==='online')online++;
+    else if(kind==='onbattery')battery++;
+    else attention++;
+  });
+  var set=function(id,value){var el=document.getElementById(id);if(el)el.textContent=value};
+  set('summary-online',online);set('summary-battery',battery);set('summary-attention',attention);
+  if(nodes===null){set('summary-nodes','—');return}
+  var reference=Number(serverTime)||0,limit=Number(staleAfter)||90,healthy=0;
+  nodes.forEach(function(node){if(node.status==='online'&&reference-node.ts<=limit)healthy++});
+  set('summary-nodes',healthy+' / '+nodes.length);
+}
+function renderNodes(nodes,serverTime,staleAfter){
+  var list=document.getElementById('node-list');
+  if(list){
+    list.textContent='';
+    if(!nodes.length){var empty=document.createElement('div');empty.className='chart-status';empty.textContent='Узлы ещё не передали данные';list.appendChild(empty)}
+    var labels={online:'ОНЛАЙН',degraded:'ЧАСТИЧНО',offline:'НЕТ СВЯЗИ',stale:'УСТАРЕЛО'};
+    var reference=Number(serverTime)||0,limit=Number(staleAfter)||90;
+    nodes.forEach(function(node){
+      var status=reference-node.ts>limit?'stale':node.status;
+      var row=document.createElement('div');row.className='node-row';
+      if(node.error)row.title=node.error;
+      var host=document.createElement('div');host.className='node-host';host.textContent=node.host;
+      var state=document.createElement('div');state.className='node-state '+status;state.textContent=labels[status]||status;
+      var count=document.createElement('div');count.className='node-meta';count.textContent='ИБП: '+node.ups_ok+' / '+node.ups_total;
+      var latency=document.createElement('div');latency.className='node-meta';
+      latency.textContent=node.latency_ms===null?'Задержка: —':'Задержка: '+Number(node.latency_ms).toFixed(1)+' мс';
+      row.appendChild(host);row.appendChild(state);row.appendChild(count);row.appendChild(latency);list.appendChild(row);
+    });
+  }
+  updateFleetSummary(nodes,serverTime,staleAfter);
+}
+function applySample(sample,serverTime,staleAfter){
+  var target=null;
+  document.querySelectorAll('.ups[data-ups]').forEach(function(u){if(u.dataset.ups===sample.ups)target=u});
+  if(!target)return;
+  var charge=parseFloat(sample.charge),load=parseFloat(sample.load);
+  target.querySelector('.charge').textContent=metricText(sample.charge,1);
+  target.querySelector('.load').textContent=metricText(sample.load,1);
+  var ring=target.querySelector('.ring');if(ring)ring.style.setProperty('--p',isFinite(charge)?charge:0);
+  var bar=target.querySelector('.bar i');if(bar)bar.style.width=Math.min(isFinite(load)?load:0,100)+'%';
+  setStat(target,'Нагрузка',sample.load,1);
+  setStat(target,'Входное напряжение',sample.input_voltage,1);
+  setStat(target,'Выходное напряжение',sample.output_voltage,1);
+  setStat(target,'Температура',sample.temperature,1);
+  target.querySelectorAll('.s').forEach(function(s){
+    if(s.querySelector('span').textContent!=='Время от батареи')return;
+    var text=runtimeText(sample.runtime);s.querySelector('b').textContent=text;
+    s.style.display=text==='—'?'none':'';
+  });
+  var badge=target.querySelector('.badge');
+  badge.dataset.status=sample.status||'';badge.dataset.driverState=sample.driver_state||'';
+  var reference=Number(serverTime)||Date.now()/1000;
+  var age=Math.max(0,reference-Number(sample.ts)),limit=Number(staleAfter)||90;
+  var state=nutClassify(badge.dataset.status,badge.dataset.driverState,charge);
+  if(age>limit){
+    state=nutClassify('OL DATASTALE','reconnect.wait',charge);
+    state.note='Нет свежих серверных данных более '+limit+' секунд. Показаны последние сохранённые значения.';
+  }
+  renderUps(target,state);
+}
+var currentSerial=0,currentFailures=0,lastCurrentSuccess=0;
+function markCurrentUnavailable(){
+  currentFailures++;
+  var live=document.getElementById('live-status');
+  var when=lastCurrentSuccess?new Date(lastCurrentSuccess).toLocaleTimeString('ru-RU'):'время последнего успешного обновления неизвестно';
+  if(live)live.textContent=currentFailures<2?'Ошибка автообновления; будет выполнен повтор':'Нет связи с API; данные на '+when+' могут быть устаревшими';
+  if(currentFailures<2)return;
+  document.querySelectorAll('.ups[data-ups]').forEach(function(u){
+    var state=nutClassify('OL DATASTALE','reconnect.wait',parseFloat(u.querySelector('.charge').textContent));
+    state.note='Не удалось обновить данные через API. Последнее успешное обновление: '+when+'. Показания могут быть устаревшими.';
+    renderUps(u,state);
+  });
+  document.querySelectorAll('.node-state').forEach(function(el){el.className='node-state stale';el.textContent='НЕТ ОБНОВЛЕНИЯ'});
+  updateFleetSummary(null);
+}
+function refreshCurrent(){
+  var ticket=++currentSerial;
+  return fetch('/nut-history?current=1').then(function(r){
+    if(!r.ok)throw new Error('HTTP '+r.status);return r.json();
+  }).then(function(payload){
+    if(ticket!==currentSerial)return;
+    currentFailures=0;lastCurrentSuccess=Date.now();
+    (payload.samples||[]).forEach(function(sample){applySample(sample,payload.server_time,payload.stale_after)});
+    renderNodes(payload.nodes||[],payload.server_time,payload.stale_after);
+    var date=document.querySelector('.date');if(date)date.textContent=new Date().toLocaleString('ru-RU');
+    var live=document.getElementById('live-status');
+    if(live)live.textContent='Обновлено '+new Date().toLocaleTimeString('ru-RU');
+  }).catch(function(){if(ticket===currentSerial)markCurrentUnavailable()});
+}
+function setupJournal(){
+  var main=document.querySelector('main');if(!main)return null;
+  var currentUps=new URLSearchParams(location.search).get('host')||'';
+  var suffix=currentUps?'&ups='+encodeURIComponent(currentUps):'';
+  var section=document.createElement('section');section.className='panel telegram-log journal-panel';
+  section.innerHTML='<div class="history-head"><h2>Журнал</h2><label id="delivery-filter-wrap" hidden>Статус <select id="delivery-filter"><option value="">Все</option><option value="sent">Доставлено</option><option value="failed">Ошибка</option><option value="pending">В очереди</option><option value="sending">Отправляется</option><option value="skipped">Пропущено</option></select></label></div>'+
+    '<div class="range-switch journal-tabs" role="group" aria-label="Тип журнала"><button type="button" data-tab="events" aria-pressed="true">События</button><button type="button" data-tab="telegram" aria-pressed="false">Telegram</button></div>'+
+    '<div id="events-view"><div class="chart-status" role="status">Загрузка…</div><div class="delivery-list"><table class="delivery-table events-table"><thead><tr><th>Время</th><th>Узел</th><th>ИБП</th><th>Событие</th></tr></thead><tbody class="events-body"></tbody></table></div></div>'+
+    '<div id="telegram-view" hidden><div class="chart-status" role="status">Загрузка…</div><div class="delivery-list"><table class="delivery-table"><thead><tr><th>Время</th><th>ИБП</th><th>Событие</th><th>Сообщение</th><th>Статус</th><th>Дубли</th><th>Результат</th></tr></thead><tbody class="delivery-body"></tbody></table></div></div>';
+  main.insertBefore(section,document.querySelector('footer'));
+  var eventsBody=section.querySelector('.events-body'),deliveryBody=section.querySelector('.delivery-body');
+  var eventsStatus=section.querySelector('#events-view .chart-status'),deliveryStatus=section.querySelector('#telegram-view .chart-status');
+  var filter=section.querySelector('#delivery-filter'),filterWrap=section.querySelector('#delivery-filter-wrap'),latest=[];
+  var eventsSerial=0,deliveriesSerial=0;
+  var labels={sent:'Доставлено',failed:'Ошибка',pending:'В очереди',sending:'Отправляется',skipped:'Пропущено'};
+  function cell(row,label,value,css){
+    var td=row.insertCell();td.dataset.label=label;td.textContent=value;
+    if(css)td.className=css;return td;
+  }
+  function empty(body,columns){
+    var row=body.insertRow(),td=row.insertCell();td.colSpan=columns;td.textContent='Записей пока нет';
+  }
+  function drawDeliveries(){
+    var list=latest.filter(function(item){return !filter.value||item.status===filter.value});
+    deliveryBody.textContent='';
+    if(!list.length){empty(deliveryBody,7);return}
+    list.forEach(function(item){
+      var row=deliveryBody.insertRow();row.className='delivery-'+item.status;
+      cell(row,'Время',new Date(item.ts*1000).toLocaleString('ru-RU'));
+      cell(row,'ИБП',item.ups||'Ручная проверка');cell(row,'Событие',item.event_type);
+      cell(row,'Сообщение',item.title);cell(row,'Статус',labels[item.status]||item.status,'delivery-status '+item.status);
+      cell(row,'Дубли',item.duplicates?'подавлено: '+item.duplicates:'—');
+      cell(row,'Результат',item.error||(item.http_code?'HTTP '+item.http_code:'—'));
+    });
+  }
+  function loadEvents(){
+    var ticket=++eventsSerial;
+    return fetch('/nut-history?journal=1&limit=100'+suffix,{cache:'no-store'}).then(function(r){
+      if(!r.ok)throw new Error('HTTP '+r.status);return r.json();
+    }).then(function(payload){
+      if(ticket!==eventsSerial)return;
+      var events=payload.events||[];eventsBody.textContent='';
+      if(!events.length)empty(eventsBody,4);
+      events.forEach(function(item){
+        var row=eventsBody.insertRow();cell(row,'Время',new Date(item.ts*1000).toLocaleString('ru-RU'));
+        cell(row,'Узел',item.node);cell(row,'ИБП',item.ups);cell(row,'Событие',item.type);
+      });
+      eventsStatus.hidden=true;
+    }).catch(function(){if(ticket===eventsSerial){eventsStatus.hidden=false;eventsStatus.textContent='Не удалось загрузить журнал событий'}});
+  }
+  function loadDeliveries(){
+    var ticket=++deliveriesSerial;
+    return fetch('/nut-history?telegram=1&limit=50'+suffix,{cache:'no-store'}).then(function(r){
+      if(!r.ok)throw new Error('HTTP '+r.status);return r.json();
+    }).then(function(payload){if(ticket!==deliveriesSerial)return;latest=payload.notifications||[];deliveryStatus.hidden=true;drawDeliveries()})
+      .catch(function(){if(ticket===deliveriesSerial){deliveryStatus.hidden=false;deliveryStatus.textContent='Не удалось загрузить журнал Telegram'}});
+  }
+  function load(){return Promise.all([loadEvents(),loadDeliveries()])}
+  section.querySelectorAll('[data-tab]').forEach(function(button){
+    button.addEventListener('click',function(){
+      var telegram=button.dataset.tab==='telegram';
+      section.querySelector('#events-view').hidden=telegram;section.querySelector('#telegram-view').hidden=!telegram;
+      filterWrap.hidden=!telegram;
+      section.querySelectorAll('[data-tab]').forEach(function(b){b.setAttribute('aria-pressed',String(b===button))});
+    });
+  });
+  filter.addEventListener('change',drawDeliveries);load();
+  return load;
+}
+function setupMaintenance(){
+  if(!document.getElementById('node-list'))return;
+  var section=document.createElement('section');section.className='panel maintenance-panel';section.id='maintenance';
+  section.innerHTML='<div class="section-title"><h2>Резервное копирование</h2><span>Конфигурация и история</span></div>'+
+    '<p class="maintenance-note">Архив содержит пароли и токены — храните его как секрет. Восстановление возможно только из подписанного архива этого сервера и перезапустит службы панели.</p>'+
+    '<div class="maintenance-actions"><button type="button" class="maintenance-button" id="backup-now">Скачать резервную копию</button><button type="button" class="maintenance-button restore" id="restore-now">Восстановить из архива</button><input id="restore-file" type="file" accept=".nutbackup,application/octet-stream" hidden></div>'+
+    '<div class="maintenance-status" id="maintenance-status" role="status" aria-live="polite"></div>';
+  document.querySelector('main').insertBefore(section,document.querySelector('footer'));
+  var backup=section.querySelector('#backup-now'),restore=section.querySelector('#restore-now'),file=section.querySelector('#restore-file'),status=section.querySelector('#maintenance-status');
+  function busy(value){backup.disabled=value;restore.disabled=value}
+  function show(text,kind){status.textContent=text;status.className='maintenance-status '+(kind||'')}
+  function token(){return fetch('/nut-maintenance',{cache:'no-store'}).then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json()}).then(function(p){return p.csrf})}
+  function responseError(r){return r.json().then(function(p){throw new Error(p&&p.error?p.error:'HTTP '+r.status)},function(){throw new Error('HTTP '+r.status)})}
+  function error(err){console.error(err);show((err&&err.message?err.message:'Операция не выполнена')+'. Проверьте журнал nut-login и состояние служб.','error');busy(false)}
+  backup.addEventListener('click',function(){
+    busy(true);show('Создаю согласованный архив…');
+    token().then(function(csrf){return fetch('/nut-backup',{method:'POST',headers:{'X-NUT-CSRF':csrf}})}).then(function(r){
+      if(!r.ok)return responseError(r);
+      var disposition=r.headers.get('Content-Disposition')||'',match=disposition.match(/filename="([^"]+)"/);
+      return r.blob().then(function(blob){return {blob:blob,name:match?match[1]:'nut-backup.nutbackup'}});
+    }).then(function(result){
+      var url=URL.createObjectURL(result.blob),link=document.createElement('a');link.href=url;link.download=result.name;document.body.appendChild(link);link.click();link.remove();
+      setTimeout(function(){URL.revokeObjectURL(url)},1000);show('Архив создан и передан браузеру. Сохраните его в защищённом месте.','success');busy(false);
+    }).catch(error);
+  });
+  restore.addEventListener('click',function(){file.click()});
+  file.addEventListener('change',function(){
+    var selected=file.files[0];if(!selected)return;
+    if(!window.confirm('Восстановить конфигурацию и историю из «'+selected.name+'»? Текущее состояние будет сохранено в pre-restore-копии, а службы перезапущены.')){file.value='';return}
+    busy(true);show('Загружаю и проверяю архив…');
+    token().then(function(csrf){return fetch('/nut-restore',{method:'POST',headers:{'X-NUT-CSRF':csrf,'Content-Type':'application/octet-stream'},body:selected})}).then(function(r){
+      if(!r.ok)return responseError(r);return r.json();
+    }).then(function(){
+      var attempts=0;show('Восстановление запущено. Панель временно может быть недоступна…');
+      function poll(){
+        attempts++;
+        fetch('/nut-maintenance',{cache:'no-store'}).then(function(r){
+          if(r.status===401){location.assign('/');return null}
+          if(!r.ok)throw new Error('HTTP '+r.status);return r.json();
+        }).then(function(payload){
+          if(!payload)return;
+          var state=payload.status||{};
+          if(state.state==='error'){show('Ошибка восстановления: '+(state.message||'подробности в журнале'),'error');busy(false);return}
+          if(state.state==='success'){show('Восстановление завершено. Открываю панель…','success');setTimeout(function(){location.assign('/')},1500);return}
+          if(attempts>=100){show('Восстановление выполняется дольше обычного. Проверьте systemctl status nut-web-restore.','error');busy(false);return}
+          setTimeout(poll,3000);
+        }).catch(function(){
+          if(attempts>=100){show('Нет ответа от панели. Проверьте systemctl status nut-web-restore.','error');busy(false);return}
+          setTimeout(poll,3000);
+        });
+      }
+      setTimeout(poll,2000);
+    }).catch(error);
+    file.value='';
+  });
+}
+var journalReload=setupJournal();
+setupMaintenance();
+function setupUps(){
+  var box=document.createElement('section');box.className='panel';
+  var field=function(n,label,type){return '<label style="display:block;font-size:13px">'+label+'<input name="'+n+'" type="'+(type||'text')+'" autocomplete="'+(type?'new-password':'off')+'" style="display:block;width:100%;margin-top:4px;padding:10px;border-radius:8px;border:1px solid #1d3b52;background:#07131f;color:#eaf6ff"></label>'};
+  box.innerHTML='<details><summary style="cursor:pointer;font-size:20px">Добавить ИБП</summary>'+
+    '<p class="maintenance-note">Только удалённые серверы NUT, подготовленные командой <code>install-nut.sh node</code>.</p>'+
+    '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px">'+
+    field('host','Адрес сервера')+field('name','Имя ИБП')+field('title','Название в панели')+field('user','Пользователь NUT')+
+    field('password','Пароль NUT','password')+field('admin_password','Ваш пароль от панели','password')+'</div>'+
+    '<div class="maintenance-actions"><button type="button" class="maintenance-button" data-a="test">Проверить связь</button><button type="button" class="maintenance-button" data-a="add">Добавить</button></div>'+
+    '<div class="maintenance-status" role="status"></div><div class="ups-list"></div></details>';
+  document.querySelector('main').insertBefore(box,document.getElementById('maintenance'));
+  var status=box.querySelector('.maintenance-status'),list=box.querySelector('.ups-list');
+  var input=function(n){return box.querySelector('[name="'+n+'"]')};
+  input('user').value='monuser';
+  function send(data){
+    return fetch('/nut-maintenance',{cache:'no-store'}).then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json()}).then(function(p){
+      return fetch('/nut-ups',{method:'POST',headers:{'X-NUT-CSRF':p.csrf,'Content-Type':'application/json'},body:JSON.stringify(data)});
+    }).then(function(r){return r.json().then(function(p){if(!r.ok)throw new Error(p.error||'HTTP '+r.status);return p})});
+  }
+  function show(text,kind){status.textContent=text;status.className='maintenance-status '+kind}
+  function run(data){
+    show('Выполняю…','');
+    send(data).then(function(p){
+      show(p.message,'success');
+      if(data.action!=='test')setTimeout(function(){location.reload()},1500);
+    }).catch(function(e){show(e.message,'error')});
+  }
+  box.querySelectorAll('[data-a]').forEach(function(b){b.addEventListener('click',function(){
+    var data={action:b.dataset.a};
+    ['host','name','title','user','password','admin_password'].forEach(function(n){data[n]=input(n).value.trim()});
+    run(data);
+  })});
+  box.querySelector('details').addEventListener('toggle',function(){
+    if(!this.open)return;
+    send({action:'list'}).then(function(p){
+      list.textContent='';
+      p.items.forEach(function(t){
+        var row=document.createElement('p'),b=document.createElement('button');
+        row.textContent=t+' ';b.type='button';b.className='maintenance-button';b.textContent='Удалить';
+        b.addEventListener('click',function(){
+          if(!input('admin_password').value){show('Введите пароль от панели','error');return}
+          if(window.confirm('Удалить '+t+' из мониторинга?'))run({action:'remove',name:t.split('\x40')[0],host:t.split('\x40')[1],admin_password:input('admin_password').value});
+        });
+        row.appendChild(b);list.appendChild(row);
+      });
+    }).catch(function(e){show(e.message,'error')});
+  });
+}
+function setupLocal(){
+  var box=document.createElement('section');box.className='panel';
+  var css='padding:10px;border-radius:8px;border:1px solid #1d3b52;background:#07131f;color:#eaf6ff';
+  box.innerHTML='<h2 style="font-weight:400">USB-ИБП этого сервера</h2><p class="maintenance-note">Во время подключения службы NUT кратко перезапустятся.</p>'+
+    '<input type="password" class="pw" placeholder="Ваш пароль от панели" autocomplete="new-password" style="'+css+'"> <button type="button" class="maintenance-button">Найти устройства</button>'+
+    '<div class="maintenance-status" role="status"></div><div class="found"></div>';
+  document.querySelector('main').insertBefore(box,document.getElementById('maintenance'));
+  var status=box.querySelector('.maintenance-status'),found=box.querySelector('.found'),find=box.querySelector('button');
+  function el(tag,props){var e=document.createElement(tag);Object.keys(props||{}).forEach(function(k){e[k]=props[k]});if(tag==='input'||tag==='select')e.style.cssText=css;return e}
+  function send(data){
+    data.admin_password=box.querySelector('.pw').value;
+    status.textContent='Выполняю, это может занять минуту…';status.className='maintenance-status';
+    return fetch('/nut-maintenance',{cache:'no-store'}).then(function(r){return r.json()}).then(function(p){
+      return fetch('/nut-ups',{method:'POST',headers:{'X-NUT-CSRF':p.csrf,'Content-Type':'application/json'},body:JSON.stringify(data)});
+    }).then(function(r){return r.json().then(function(p){if(!r.ok)throw new Error(p.error||'HTTP '+r.status);status.textContent=p.message||'';return p})})
+    .catch(function(e){status.textContent=e.message;status.className='maintenance-status error';throw e});
+  }
+  function done(){setTimeout(function(){location.reload()},1500)}
+  find.addEventListener('click',function(){
+    send({action:'scan'}).then(function(p){
+      found.textContent='';
+      if(!p.devices.length)status.textContent='USB-устройства не найдены';
+      p.devices.forEach(function(d){
+        var row=el('p'),name=el('input',{placeholder:'имя, например ups3'}),title=el('input',{placeholder:'Название'}),sub=el('select'),add=el('button',{type:'button',className:'maintenance-button',textContent:'Подключить'});
+        row.appendChild(el('b',{textContent:(d.product||'ИБП')+' · '+d.vendorid+':'+d.productid+' · '+d.driver+' '}));
+        if(d.used){row.appendChild(el('span',{textContent:'уже настроен'}))}
+        else{
+          sub.appendChild(el('option',{value:'',textContent:'subdriver: авто'}));
+          if(d.driver==='nutdrv_qx')sub.appendChild(el('option',{value:'cypress',textContent:'cypress'}));
+          [name,title,sub,add].forEach(function(x){row.appendChild(x);row.appendChild(document.createTextNode(' '))});
+          add.addEventListener('click',function(){send({action:'add_local',name:name.value.trim(),title:title.value.trim(),subdriver:sub.value,vendorid:d.vendorid,productid:d.productid}).then(done)});
+        }
+        found.appendChild(row);
+      });
+      p.local.forEach(function(n){
+        var row=el('p',{textContent:n+'\x40localhost '}),b=el('button',{type:'button',className:'maintenance-button',textContent:'Удалить'});
+        b.addEventListener('click',function(){if(window.confirm('Удалить '+n+'?'))send({action:'remove_local',name:n}).then(done)});
+        row.appendChild(b);found.appendChild(row);
+      });
+    }).catch(function(){});
+  });
+}
+function setupLayout(){
+  var main=document.querySelector('main'),cards=[].slice.call(main.querySelectorAll('.ups[data-ups]'));
+  var style=document.createElement('style');
+  style.textContent='main{max-width:1240px}[hidden]{display:none!important}.bar-ux{position:sticky;top:0;z-index:5;display:flex;flex-wrap:wrap;gap:8px;padding:12px 0;margin-bottom:16px;background:#0b1c2c}'+
+    '.bar-ux button,.bar-ux input,.bar-ux select{padding:9px 16px;border-radius:99px;border:1px solid #1d3b52;background:#0e2233;color:#eaf6ff;font:inherit}'+
+    '.bar-ux button[aria-pressed="true"]{border-color:#3df5b0;color:#3df5b0}.bar-ux input{flex:1;min-width:180px}'+
+    '.grid-ux{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(360px,100%),1fr));gap:16px;margin-bottom:24px}.grid-ux .ups{margin:0}.summary-item{cursor:pointer}';
+  document.head.appendChild(style);
+  var bar=document.createElement('nav');bar.className='bar-ux';
+  bar.innerHTML='<button type="button" data-tab="home">Обзор</button><button type="button" data-tab="log">Журнал</button><button type="button" data-tab="admin">Управление</button><button type="button" data-tab="telegram">Уведомления</button><button type="button" data-tab="about">О проекте</button>'+
+    '<input type="search" placeholder="Поиск ИБП" aria-label="Поиск ИБП"><select aria-label="Фильтр"><option value="">Все состояния</option><option value="online">Онлайн</option><option value="onbattery">От батареи</option><option value="attention">Требуют внимания</option></select>';
+  main.insertBefore(bar,main.querySelector('.fleet-summary'));
+  var grid=document.createElement('div');grid.className='grid-ux';
+  if(cards.length){cards[0].parentNode.insertBefore(grid,cards[0]);cards.forEach(function(c){grid.appendChild(c)})}
+  var search=bar.querySelector('input'),filter=bar.querySelector('select'),tab='home';
+  try{tab=localStorage.getItem('nut-tab')||'home'}catch(e){}
+  function group(kind){return kind==='online'||kind==='onbattery'?kind:'attention'}
+  function apply(){
+    [].forEach.call(main.children,function(c){
+      if(c===bar||c.tagName==='HEADER'||c.tagName==='FOOTER'||c.tagName==='SCRIPT'||c.classList.contains('fleet-summary'))return;
+      var own=c.dataset.own?c.dataset.own:c.classList.contains('journal-panel')?'log':(c.id==='maintenance'||(c.classList.contains('panel')&&!c.classList.contains('nodes-panel')))?'admin':'home';
+      c.hidden=own!==tab;
+    });
+    bar.querySelectorAll('[data-tab]').forEach(function(b){b.setAttribute('aria-pressed',b.dataset.tab===tab)});
+    search.hidden=filter.hidden=tab!=='home';
+    var q=search.value.trim().toLowerCase();
+    cards.forEach(function(c){
+      var g=group(c.querySelector('.badge').dataset.kind);
+      c.hidden=(filter.value&&filter.value!==g)||(q&&c.textContent.toLowerCase().indexOf(q)<0);
+      c.style.order=g==='attention'?0:g==='onbattery'?1:2;
+    });
+  }
+  bar.addEventListener('click',function(e){if(e.target.dataset.tab){tab=e.target.dataset.tab;try{localStorage.setItem('nut-tab',tab)}catch(x){}apply()}});
+  search.addEventListener('input',apply);filter.addEventListener('change',apply);
+  [['summary-online','online'],['summary-battery','onbattery'],['summary-attention','attention']].forEach(function(p){
+    var item=document.getElementById(p[0]);
+    if(item)item.closest('.summary-item').addEventListener('click',function(){tab='home';filter.value=p[1];apply()});
+  });
+  apply();setInterval(apply,1000);
+}
+setupUps();
+function setupExtra(){
+  var main=document.querySelector('main'),footer=document.querySelector('footer');
+  var css='display:block;width:100%;max-width:520px;margin:4px 0 12px;padding:10px;border-radius:8px;border:1px solid #1d3b52;background:#07131f;color:#eaf6ff';
+  function panel(own,html){var s=document.createElement('section');s.className='panel';s.dataset.own=own;s.innerHTML=html;main.insertBefore(s,footer);return s}
+  var field=function(n,label,type){return '<label>'+label+'<input name="'+n+'" type="'+type+'" autocomplete="new-password" style="'+css+'"></label>'};
+  var tg=panel('telegram','<h2 style="font-weight:400;margin-bottom:12px">Уведомления в Telegram</h2>'+
+    field('token','Токен бота','password')+field('chat_id','Chat ID','text')+field('proxy','Прокси (socks5h:// или http://)','password')+
+    '<label><input type="checkbox" name="no_proxy"> Убрать прокси</label><br><br>'+field('admin_password','Ваш пароль от панели','password')+
+    '<div class="maintenance-actions"><button type="button" class="maintenance-button" data-a="tg_save">Сохранить</button><button type="button" class="maintenance-button" data-a="tg_test">Отправить тест</button></div>'+
+    '<div class="maintenance-status" role="status"></div>');
+  panel('about','<h2 style="font-weight:400">О проекте</h2><p style="margin:12px 0">Веб-мониторинг ИБП на базе Network UPS Tools: несколько серверов, уведомления в Telegram, история отключений и резервное копирование.</p>'+
+    '<p>Версия панели: __VERSION__</p><p style="margin-top:8px"><a href="https://github.com/lukomsky85/install-nut" target="_blank" rel="noopener" style="color:#3df5b0">Репозиторий на GitHub</a></p>');
+  var status=tg.querySelector('.maintenance-status'),input=function(n){return tg.querySelector('[name="'+n+'"]')};
+  function send(data){
+    return fetch('/nut-maintenance',{cache:'no-store'}).then(function(r){return r.json()}).then(function(p){
+      return fetch('/nut-ups',{method:'POST',headers:{'X-NUT-CSRF':p.csrf,'Content-Type':'application/json'},body:JSON.stringify(data)});
+    }).then(function(r){return r.json().then(function(p){if(!r.ok)throw new Error(p.error||'HTTP '+r.status);return p})});
+  }
+  function load(){send({action:'tg_get'}).then(function(p){
+    input('chat_id').value=p.chat_id||'';
+    input('token').placeholder=p.token_set?'задан, оставьте пустым, чтобы не менять':'не задан';
+    input('proxy').placeholder=p.proxy_set?'задан, оставьте пустым, чтобы не менять':'без прокси';
+  }).catch(function(e){status.textContent=e.message})}
+  tg.querySelectorAll('[data-a]').forEach(function(b){b.addEventListener('click',function(){
+    var data={action:b.dataset.a,no_proxy:input('no_proxy').checked};
+    ['token','chat_id','proxy','admin_password'].forEach(function(n){data[n]=input(n).value.trim()});
+    status.textContent='Выполняю…';
+    send(data).then(function(p){status.textContent=p.message;status.className='maintenance-status success';input('token').value=input('proxy').value='';load()})
+      .catch(function(e){status.textContent=e.message;status.className='maintenance-status error'});
+  })});
+  load();
+}
+setupLocal();
+setupExtra();
+setupLayout();
+function refreshAll(){
+  refreshCurrent();
+  document.querySelectorAll('.ups[data-ups]').forEach(function(u){if(u.historyReload)u.historyReload()});
+  if(journalReload)journalReload();
+}
+var refreshLink=document.getElementById('refresh-now');
+if(refreshLink)refreshLink.addEventListener('click',function(event){event.preventDefault();refreshAll()});
+updateFleetSummary(null);
+refreshCurrent();
+var n=10;
+setInterval(function(){
+  if(--n<=0){if(!document.hidden)refreshCurrent();n=10}
+  document.getElementById('t').textContent=n;
+},1000);
+setInterval(function(){
+  if(document.hidden)return;
+  document.querySelectorAll('.ups[data-ups]').forEach(function(u){if(u.historyReload)u.historyReload()});
+},60000);
+function freshJournal(){if(!document.hidden&&journalReload)journalReload()}
+setInterval(freshJournal,10000);
+document.addEventListener('visibilitychange',freshJournal);
+window.addEventListener('focus',freshJournal);
+document.addEventListener('click',function(e){if(e.target.closest('[data-tab],#refresh-now'))freshJournal()});
+</script>
+<script>
+(function(){
+  var names={ups:{},node:{}},editor=null;
+  function label(kind,key){return (names[kind]||{})[key]}
+  function put(el,key,kind){
+    var text=label(kind,key)||el.dataset.original;
+    if(el.textContent!==text)el.textContent=text;
+  }
+  function apply(){
+    document.querySelectorAll('.ups[data-ups]').forEach(function(u){
+      var el=u.querySelector('.name a')||u.querySelector('.name');
+      if(!el)return;
+      if(!el.dataset.original)el.dataset.original=el.textContent;
+      put(el,u.dataset.ups,'ups');
+    });
+    document.querySelectorAll('.node-host, td').forEach(function(el){
+      if(!el.dataset.original){
+        var raw=el.textContent;
+        if(el.tagName==='TD'&&!label('ups',raw)&&!label('node',raw))return;
+        el.dataset.original=raw;
+      }
+      put(el,el.dataset.original,label('ups',el.dataset.original)?'ups':'node');
+    });
+    fill();
+  }
+  function save(kind,key,value,status){
+    status.textContent='Сохраняю…';
+    fetch('/nut-maintenance',{cache:'no-store'}).then(function(r){return r.json()}).then(function(p){
+      return fetch('/nut-ups',{method:'POST',headers:{'X-NUT-CSRF':p.csrf,'Content-Type':'application/json'},body:JSON.stringify({action:'name_set',kind:kind,key:key,label:value})});
+    }).then(function(r){return r.json().then(function(p){if(!r.ok)throw new Error(p.error||'HTTP '+r.status);return p})})
+      .then(function(p){status.textContent=p.message;load()}).catch(function(e){status.textContent=e.message});
+  }
+  function fill(){
+    if(!editor)return;
+    var items=[];
+    document.querySelectorAll('.ups[data-ups]').forEach(function(u){items.push(['ups',u.dataset.ups])});
+    document.querySelectorAll('.node-host').forEach(function(n){items.push(['node',n.dataset.original])});
+    items.forEach(function(item){
+      var id=item[0]+':'+item[1];
+      if([].some.call(editor.children,function(c){return c.dataset.id===id}))return;
+      var row=document.createElement('p'),input=document.createElement('input'),button=document.createElement('button'),status=document.createElement('span');
+      row.dataset.id=id;
+      row.textContent=(item[0]==='ups'?'ИБП ':'Узел ')+item[1]+' ';
+      input.value=label(item[0],item[1])||'';input.maxLength=60;input.placeholder='Что питает, например: Серверная стойка';
+      input.style.cssText='width:min(360px,100%);padding:10px;margin:4px 8px 4px 0;border-radius:8px;border:1px solid #1d3b52;background:#07131f;color:#eaf6ff';
+      button.type='button';button.className='maintenance-button';button.textContent='Сохранить';
+      button.addEventListener('click',function(){save(item[0],item[1],input.value.trim(),status)});
+      row.appendChild(input);row.appendChild(button);row.appendChild(status);editor.appendChild(row);
+    });
+  }
+  function load(){
+    fetch('/nut-names',{cache:'no-store'}).then(function(r){if(!r.ok)throw 0;return r.json()}).then(function(p){
+      names={ups:p.ups||{},node:p.node||{}};apply();
+      try{localStorage.setItem('nut-names',JSON.stringify(names))}catch(e){}
+    }).catch(function(){});
+  }
+  var bar=document.querySelector('.bar-ux');
+  if(bar){
+    var box=document.createElement('section');box.className='panel';box.dataset.own='admin';
+    box.innerHTML='<h2 style="font-weight:400">Названия</h2><p class="maintenance-note">Что питает ИБП или где стоит узел. Пустое поле возвращает исходное имя.</p><div></div>';
+    var main=document.querySelector('main');
+    main.insertBefore(box,document.querySelector('footer'));
+    box.hidden=true;editor=box.lastChild;
+  }
+  try{names=JSON.parse(localStorage.getItem('nut-names'))||names}catch(e){}
+  new MutationObserver(apply).observe(document.querySelector('main'),{childList:true,subtree:true,characterData:true});
+  apply();load();setInterval(load,30000);
+})();
+</script>
+</body>
+</html>
