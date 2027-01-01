@@ -1,0 +1,24 @@
+[Unit]
+Description=NUT web login
+After=network.target
+[Service]
+User=www-data
+EnvironmentFile=-/etc/nut/metrics.conf
+ExecStart=/usr/bin/python3 /usr/local/bin/nut-login.py
+Restart=on-failure
+RestartSec=5
+# NoNewPrivileges и RestrictSUIDSGID нельзя: нужны фиксированные sudo-команды maintenance.
+PrivateTmp=true
+PrivateDevices=true
+ProtectHome=true
+ProtectSystem=strict
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+LockPersonality=true
+RestrictRealtime=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+UMask=0007
+ReadWritePaths=/var/lib/nut-history /var/lib/nut-maintenance
+[Install]
+WantedBy=multi-user.target

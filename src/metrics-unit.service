@@ -1,0 +1,32 @@
+[Unit]
+Description=NUT server-side metrics collector
+After=network.target nut-server.service
+Wants=nut-server.service
+
+[Service]
+Type=simple
+User=nut
+Group=www-data
+SupplementaryGroups=nut
+EnvironmentFile=-/etc/nut/metrics.conf
+ExecStart=/usr/bin/python3 /usr/local/bin/nut-metrics.py
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+CapabilityBoundingSet=
+PrivateTmp=true
+PrivateDevices=true
+ProtectHome=true
+ProtectSystem=strict
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictRealtime=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+UMask=0007
+ReadWritePaths=/var/lib/nut-history
+
+[Install]
+WantedBy=multi-user.target

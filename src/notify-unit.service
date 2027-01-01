@@ -1,0 +1,32 @@
+[Unit]
+Description=NUT persistent Telegram notification worker
+After=network.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=nut
+Group=www-data
+SupplementaryGroups=nut
+EnvironmentFile=-/etc/nut/metrics.conf
+ExecStart=/usr/bin/python3 /usr/local/bin/nut-notify.py --worker
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+CapabilityBoundingSet=
+PrivateTmp=true
+PrivateDevices=true
+ProtectHome=true
+ProtectSystem=strict
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictRealtime=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+UMask=0007
+ReadWritePaths=/var/lib/nut-history
+
+[Install]
+WantedBy=multi-user.target
