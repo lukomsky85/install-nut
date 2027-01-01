@@ -3,7 +3,7 @@
 set -euo pipefail
 [ "$EUID" -eq 0 ] || { echo "Запустите через sudo"; exit 1; }
 
-VERSION="0.12.1"
+VERSION="0.12.2"
 VERSION_FILE=/etc/nut/web-dashboard-version
 
 usage() {
@@ -3764,6 +3764,7 @@ Wants=nut-server.service
 Type=simple
 User=nut
 Group=www-data
+SupplementaryGroups=nut
 EnvironmentFile=-/etc/nut/metrics.conf
 ExecStart=/usr/bin/python3 /usr/local/bin/nut-metrics.py
 Restart=on-failure
@@ -3797,6 +3798,7 @@ Wants=network-online.target
 Type=simple
 User=nut
 Group=www-data
+SupplementaryGroups=nut
 EnvironmentFile=-/etc/nut/metrics.conf
 ExecStart=/usr/bin/python3 /usr/local/bin/nut-notify.py --worker
 Restart=on-failure
