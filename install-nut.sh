@@ -3,7 +3,7 @@
 set -euo pipefail
 [ "$EUID" -eq 0 ] || { echo "Запустите через sudo"; exit 1; }
 
-VERSION="0.13.2"
+VERSION="0.14.0"
 VERSION_FILE=/etc/nut/web-dashboard-version
 
 usage() {
@@ -1303,7 +1303,7 @@ function setupLayout(){
   function group(kind){return kind==='online'||kind==='onbattery'?kind:'attention'}
   function apply(){
     [].forEach.call(main.children,function(c){
-      if(c===bar||c.tagName==='HEADER'||c.tagName==='FOOTER'||c.tagName==='SCRIPT'||c.classList.contains('fleet-summary'))return;
+      if(c===bar||c.id==='update-note'||c.tagName==='HEADER'||c.tagName==='FOOTER'||c.tagName==='SCRIPT'||c.classList.contains('fleet-summary'))return;
       var own=c.dataset.own?c.dataset.own:c.classList.contains('journal-panel')?'log':(c.id==='maintenance'||(c.classList.contains('panel')&&!c.classList.contains('nodes-panel')))?'admin':'home';
       c.hidden=own!==tab;
     });
@@ -1453,10 +1453,36 @@ document.addEventListener('click',function(e){if(e.target.closest('[data-tab],#r
   apply();load();setInterval(load,30000);
 })();
 </script>
+<script>
+(function(){
+  var current='__VERSION__';
+  function newer(a,b){
+    var x=a.split('.'),y=b.split('.');
+    for(var i=0;i<3;i++){var d=(+x[i]||0)-(+y[i]||0);if(d)return d>0}
+    return false;
+  }
+  function check(){
+    fetch('/nut-update',{cache:'no-store'}).then(function(r){if(!r.ok)throw 0;return r.json()}).then(function(p){
+      if(!p.latest||!newer(p.latest,current)||document.getElementById('update-note'))return;
+      var note=document.createElement('p');
+      note.id='update-note';
+      note.style.cssText='margin:0 0 16px;padding:12px 18px;border:1px solid #ffc247;border-radius:12px;color:#ffc247';
+      note.textContent='Доступна новая версия '+p.latest+' (установлена '+current+'). ';
+      var link=document.createElement('a');
+      link.href='https://github.com/lukomsky85/install-nut/blob/main/CHANGELOG.md';
+      link.target='_blank';link.rel='noopener';link.textContent='Что нового';link.style.color='#3df5b0';
+      note.appendChild(link);
+      var main=document.querySelector('main'),header=main.querySelector('header');
+      header.parentNode.insertBefore(note,header.nextSibling);
+    }).catch(function(){});
+  }
+  check();setInterval(check,3600000);
+})();
+</script>
 </body>
 </html>
 HTML_MAIN
-sed -i "s/__VERSION__/$VERSION/" /etc/nut/upsstats.html
+sed -i "s/__VERSION__/$VERSION/g" /etc/nut/upsstats.html
 cat > /etc/nut/upsstats-single.html <<'HTML_ONE'
 <!-- upsstats: шаблон "энергоячейка". Внимание: в CSS/JS нельзя использовать символ "собака" -->
 @TEMPC@
@@ -3114,6 +3140,29 @@ p{color:#ff5d6c;text-align:center;margin:14px 0 0}
 
 UPS_LOCK = __import__("threading").Lock()
 
+UPDATE_URL = "https://raw.githubusercontent.com/lukomsky85/install-nut/main/install-nut.sh"
+UPDATE_CACHE = {"until": 0, "latest": ""}
+
+
+def latest_version():
+    # Только проверка: ничего не скачивается для запуска и не устанавливается.
+    if os.path.exists("/etc/nut/no-update-check"):
+        return ""
+    if time.time() < UPDATE_CACHE["until"]:
+        return UPDATE_CACHE["latest"]
+    UPDATE_CACHE["until"] = time.time() + 900
+    try:
+        with __import__("urllib.request").request.urlopen(UPDATE_URL, timeout=5) as response:
+            head = response.read(4096).decode("utf-8", errors="ignore")
+        found = next((line[9:-1] for line in head.splitlines()
+                      if line.startswith('VERSION="') and line.endswith('"')), "")
+        if found and all(part.isdigit() for part in found.split(".")):
+            UPDATE_CACHE.update(until=time.time() + 21600, latest=found)
+    except (OSError, ValueError):
+        pass
+    return UPDATE_CACHE["latest"]
+
+
 class H(BaseHTTPRequestHandler):
     def send(self, code, body="", headers=(), content_type="text/html; charset=utf-8"):
         data = body if isinstance(body, bytes) else body.encode()
@@ -3225,6 +3274,11 @@ class H(BaseHTTPRequestHandler):
         self.send(202, json.dumps({"status": "started"}), content_type="application/json; charset=utf-8")
 
     def do_GET(self):
+        if self.path == "/nut-update":
+            if not self.valid():
+                return self.send(401)
+            return self.send(200, json.dumps({"latest": latest_version()}),
+                             content_type="application/json; charset=utf-8")
         if self.path == "/nut-names":
             if not self.valid():
                 return self.send(401)
@@ -4106,6 +4160,7 @@ fi
 cat > /etc/nginx/nut-maintenance-locations.conf <<'NGX_MAINTENANCE'
 location = /nut-maintenance { proxy_pass http://127.0.0.1:8099; }
 location = /nut-backup { proxy_pass http://127.0.0.1:8099; proxy_read_timeout 180s; }
+location = /nut-update { proxy_pass http://127.0.0.1:8099; }
 location = /nut-names { proxy_pass http://127.0.0.1:8099; }
 location = /nut-ups { proxy_pass http://127.0.0.1:8099; proxy_set_header X-Real-IP $remote_addr; proxy_read_timeout 160s; }
 location = /nut-restore {
