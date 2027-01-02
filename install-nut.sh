@@ -3,7 +3,7 @@
 set -euo pipefail
 [ "$EUID" -eq 0 ] || { echo "Запустите через sudo"; exit 1; }
 
-VERSION="0.14.0"
+VERSION="0.15.0"
 VERSION_FILE=/etc/nut/web-dashboard-version
 
 usage() {
@@ -676,16 +676,16 @@ cat > /etc/nut/upsstats.html <<'HTML_MAIN'
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Мониторинг ИБП</title><link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%230e2233'/><path d='M18 3 7 18h8l-2 11 12-16h-8z' fill='%233df5b0'/></svg>">
 <style>
-:root{--bg:#07131f;--panel:#0e2233;--line:#1d3b52;--text:#eaf6ff;--muted:#86a6bd;--c:#3df5b0}
+:root{--bg:var(--t-bg);--panel:var(--t-panel);--line:var(--t-line);--text:var(--t-text);--muted:var(--t-muted);--c:var(--t-ok)}
 *{box-sizing:border-box;margin:0;padding:0}
 [hidden]{display:none!important}
 body{font:16px/1.5 "Segoe UI",system-ui,Roboto,sans-serif;color:var(--text);min-height:100vh;padding:clamp(16px,4vw,48px);
- background:radial-gradient(circle at 50% -10%,#17405c,transparent 60%),var(--bg)}
+ background:radial-gradient(circle at 50% -10%,var(--t-glow),transparent 60%),var(--bg)}
 main{max-width:980px;margin:auto}
 header{display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;align-items:end;margin-bottom:28px}
 h1{font-size:clamp(24px,4vw,36px);font-weight:300;letter-spacing:-.02em}
 .date{color:var(--muted);font-variant-numeric:tabular-nums}
-.ups{--c:#3df5b0;background:linear-gradient(160deg,#122b40,var(--panel) 55%);border:1px solid var(--line);border-top:3px solid var(--c);
+.ups{--c:var(--t-ok);background:linear-gradient(160deg,var(--t-panel2),var(--panel) 55%);border:1px solid var(--line);border-top:3px solid var(--c);
  border-radius:24px;padding:clamp(18px,3vw,32px);margin-bottom:24px;box-shadow:0 24px 60px #0007}
 .top{display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;align-items:center}
 .name a{color:var(--text);font-size:22px;font-weight:600;text-decoration:none}
@@ -695,7 +695,7 @@ h1{font-size:clamp(24px,4vw,36px);font-weight:300;letter-spacing:-.02em}
 .dot{width:9px;height:9px;border-radius:50%;background:var(--c);box-shadow:0 0 12px 3px var(--c)}
 .body{display:flex;flex-wrap:wrap;gap:32px;align-items:center;margin-top:28px}
 .ring{--p:0;width:220px;height:220px;margin:auto;border-radius:50%;display:grid;place-items:center;
- background:radial-gradient(closest-side,var(--panel) 80%,transparent 81% 99%,var(--panel)),conic-gradient(var(--c) calc(var(--p)*1%),#1a3348 0);
+ background:radial-gradient(closest-side,var(--panel) 80%,transparent 81% 99%,var(--panel)),conic-gradient(var(--c) calc(var(--p)*1%),var(--t-track) 0);
  filter:drop-shadow(0 0 18px #0008)}
 .ring div{text-align:center;color:var(--muted);font-size:14px}
 .ring b{display:block;color:var(--text);font-size:56px;font-weight:200;line-height:1.1;font-variant-numeric:tabular-nums}
@@ -704,18 +704,18 @@ h1{font-size:clamp(24px,4vw,36px);font-weight:300;letter-spacing:-.02em}
 .s span{display:block;color:var(--muted);font-size:14px}
 .s b{font-size:28px;font-weight:400;font-variant-numeric:tabular-nums}
 .s small{font-size:15px;color:var(--muted);margin-left:4px}
-.bar{height:5px;background:#1a3348;border-radius:9px;overflow:hidden;margin-top:6px}
+.bar{height:5px;background:var(--t-track);border-radius:9px;overflow:hidden;margin-top:6px}
 .bar i{display:block;height:100%;width:0;background:var(--c)}
 footer{text-align:center;color:var(--muted);font-size:13px}
 footer a{color:var(--muted)}
 .charts{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px;margin-top:24px}
 .chart{color:var(--muted);font-size:13px}
-.chart svg{display:block;width:100%;height:80px;margin-top:4px;background:#0a1b2a;border-radius:8px}
+.chart svg{display:block;width:100%;height:80px;margin-top:4px;background:var(--t-chart);border-radius:8px}
 .chart path{fill:none;stroke:var(--c);stroke-width:2;stroke-linecap:round;vector-effect:non-scaling-stroke}
 .history{margin-top:24px}
 .history-head{display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;align-items:center;margin-bottom:12px;color:var(--muted);font-size:14px}
 .range-switch{display:flex;flex-wrap:wrap;gap:6px}
-.range-switch button{border:1px solid var(--line);border-radius:99px;padding:5px 12px;background:#0a1b2a;color:var(--muted);font:inherit;cursor:pointer}
+.range-switch button{border:1px solid var(--line);border-radius:99px;padding:5px 12px;background:var(--t-chart);color:var(--muted);font:inherit;cursor:pointer}
 .range-switch button:hover,.range-switch button:focus-visible{border-color:var(--c);color:var(--text);outline:none}
 .range-switch button[aria-pressed="true"]{border-color:var(--c);color:var(--c)}
 .chart-status{margin:10px 0;color:var(--muted);font-size:13px}
@@ -731,7 +731,7 @@ footer a{color:var(--muted)}
 .node-host{font-weight:600;overflow-wrap:anywhere}
 .node-meta{color:var(--muted);font-size:13px;white-space:nowrap}
 .node-state{font-weight:600;white-space:nowrap}
-.node-state.online{color:#3df5b0}.node-state.degraded,.node-state.stale{color:#ffc247}.node-state.offline{color:#ff5d6c}
+.node-state.online{color:var(--t-ok)}.node-state.degraded,.node-state.stale{color:var(--t-warn)}.node-state.offline{color:var(--t-bad)}
 .compact{padding:16px 20px;margin-bottom:12px}
 .compact-main{display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;align-items:center}
 .compact-metrics{display:flex;gap:36px;margin-top:12px}
@@ -741,29 +741,29 @@ footer a{color:var(--muted)}
 .compact-metrics small{margin-left:4px;color:var(--muted)}
 .compact-bar{margin-top:10px}
 .ups.is-stale .compact-metrics{opacity:.62}
-.panel{background:linear-gradient(160deg,#122b40,var(--panel) 55%);border:1px solid var(--line);border-radius:24px;padding:clamp(18px,3vw,32px);margin-bottom:24px}
+.panel{background:linear-gradient(160deg,var(--t-panel2),var(--panel) 55%);border:1px solid var(--line);border-radius:24px;padding:clamp(18px,3vw,32px);margin-bottom:24px}
 .journal-tabs{margin-bottom:16px}
 .telegram-log h2{font-size:20px;font-weight:500}
 .telegram-log label{display:flex;align-items:center;gap:8px}
-.telegram-log select{border:1px solid var(--line);border-radius:9px;padding:7px 10px;background:#0a1b2a;color:var(--text);font:inherit}
+.telegram-log select{border:1px solid var(--line);border-radius:9px;padding:7px 10px;background:var(--t-chart);color:var(--text);font:inherit}
 .delivery-list{overflow-x:auto}
 .delivery-table{width:100%;border-collapse:collapse;text-align:left;font-size:13px}
 .delivery-table th,.delivery-table td{padding:10px 8px;border-bottom:1px solid var(--line);vertical-align:top}
 .delivery-table th{color:var(--muted);font-weight:500}
 .delivery-table td:last-child{max-width:260px;overflow-wrap:anywhere}
 .delivery-status{font-weight:600}
-.delivery-status.sent{color:#3df5b0}.delivery-status.failed{color:#ff5d6c}.delivery-status.pending,.delivery-status.sending{color:#ffc247}.delivery-status.skipped{color:#86a6bd}
+.delivery-status.sent{color:var(--t-ok)}.delivery-status.failed{color:var(--t-bad)}.delivery-status.pending,.delivery-status.sending{color:var(--t-warn)}.delivery-status.skipped{color:var(--t-muted)}
 #live-status{display:block;margin-top:6px}
 .maintenance-note{color:var(--muted);font-size:13px;max-width:760px}
 .maintenance-actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:16px}
-.maintenance-button{border:1px solid var(--line);border-radius:10px;padding:10px 16px;background:#0a1b2a;color:var(--text);font:inherit;cursor:pointer}
+.maintenance-button{border:1px solid var(--line);border-radius:10px;padding:10px 16px;background:var(--t-chart);color:var(--text);font:inherit;cursor:pointer}
 .maintenance-button:hover,.maintenance-button:focus-visible{border-color:var(--c);outline:none}
 .maintenance-button:disabled{opacity:.55;cursor:wait}
-.maintenance-button.restore{border-color:#80652d}
+.maintenance-button.restore{border-color:var(--t-warnline)}
 .maintenance-status{min-height:20px;margin-top:12px;color:var(--muted);font-size:13px;overflow-wrap:anywhere}
-.maintenance-status.error{color:#ff5d6c}.maintenance-status.success{color:#3df5b0}
+.maintenance-status.error{color:var(--t-bad)}.maintenance-status.success{color:var(--t-ok)}
 
-.freshness{margin-top:18px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;color:var(--muted);background:#0a1b2a}
+.freshness{margin-top:18px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;color:var(--muted);background:var(--t-chart)}
 .ups.is-stale .stats,.ups.is-stale .ring{opacity:.62}
 </style>
 <style media="(max-width:600px)">
@@ -804,13 +804,46 @@ footer a{color:var(--muted)}
  .delivery-table td[data-label]::before{content:attr(data-label);display:block;color:var(--muted);font-size:11px;margin-bottom:2px}
  .freshness{font-size:14px}
 </style>
+<style>
+:root{--t-ok:#3df5b0;--t-bad:#ff5d6c;--t-line:#1d3b52;--t-text:#eaf6ff;--t-warn:#ffc247;--t-chart:#0a1b2a;--t-bg:#07131f;--t-muted:#86a6bd;--t-panel:#0e2233;--t-track:#1a3348;--t-panel2:#122b40;--t-glow:#17405c;--t-warnline:#80652d;--t-bar:#0b1c2c}
+html[data-theme="light"]{--t-ok:#087f5b;--t-bad:#c92a3d;--t-line:#d5dee8;--t-text:#15202b;--t-warn:#a15c00;--t-chart:#eef3f8;--t-bg:#f4f7fa;--t-muted:#5a6b7b;--t-panel:#ffffff;--t-track:#e1e8f0;--t-panel2:#ffffff;--t-glow:#dcebf7;--t-warnline:#e6c27a;--t-bar:#f4f7fa;color-scheme:light}
+html[data-theme="telegram"]{--t-ok:#5fd06a;--t-bad:#ec6a6a;--t-line:#243442;--t-text:#f5f5f5;--t-warn:#f0b64e;--t-chart:#1d2a39;--t-bg:#0e1621;--t-muted:#8a9bab;--t-panel:#17212b;--t-track:#242f3d;--t-panel2:#17212b;--t-glow:#0e1621;--t-warnline:#7a6230;--t-bar:#0e1621}
+html[data-theme="telegram"] body{background:var(--t-bg);font-family:-apple-system,Roboto,"Segoe UI",sans-serif}
+html[data-theme="telegram"] .panel,html[data-theme="telegram"] .ups,html[data-theme="telegram"] .fleet-summary,html[data-theme="telegram"] form{border:0;border-radius:12px;box-shadow:none;background:var(--t-panel)}
+html[data-theme="telegram"] .ups{border-left:4px solid var(--c)}
+html[data-theme="telegram"] button{border-radius:10px;border-color:#5288c1;background:#2b5278;color:#fff}
+html[data-theme="telegram"] .bar-ux button{background:transparent;border-color:transparent;color:var(--t-muted)}
+html[data-theme="telegram"] .bar-ux button[aria-pressed="true"]{background:#2b5278;color:#fff}
+html[data-theme="telegram"] a{color:#6ab2f2}
+</style>
+<script>
+(function(){
+  var root=document.documentElement,theme='dark';
+  try{theme=localStorage.getItem('nut-theme')||theme}catch(e){}
+  root.dataset.theme=theme;
+  document.addEventListener('DOMContentLoaded',function(){
+    var header=document.querySelector('header');
+    if(!header)return;
+    var select=document.createElement('select');
+    select.setAttribute('aria-label','Цветовая тема');
+    select.style.cssText='padding:7px 12px;border-radius:99px;border:1px solid var(--t-line);background:var(--t-panel);color:var(--t-text);font:inherit';
+    [['dark','Тёмная'],['light','Светлая'],['telegram','Telegram']].forEach(function(t){select.add(new Option(t[1],t[0]))});
+    select.value=root.dataset.theme;
+    select.addEventListener('change',function(){
+      root.dataset.theme=select.value;
+      try{localStorage.setItem('nut-theme',select.value)}catch(e){}
+    });
+    header.appendChild(select);
+  });
+})();
+</script>
 </head>
 <body>
 <main>
 <header>
   <h1>Мониторинг ИБП</h1>
   <div class="date">@DATE %d.%m.%Y %H:%M:%S@</div>
-  <a href="/nut-logout" style="color:#eaf6ff;border:1px solid #1d3b52;border-radius:99px;padding:6px 18px;text-decoration:none">Выйти</a>
+  <a href="/nut-logout" style="color:var(--t-text);border:1px solid var(--t-line);border-radius:99px;padding:6px 18px;text-decoration:none">Выйти</a>
 </header>
 
 <section class="panel fleet-summary" aria-label="Сводка">
@@ -851,16 +884,16 @@ function nutClassify(rawStatus,driverState,charge){
   var value=Number(charge),hasCharge=isFinite(value);
   function result(kind,label,color,note){return {kind:kind,label:label,color:color,note:note||'',stale:!!note}}
   if(driver.indexOf('reconnect')!==-1||has('DATASTALE')||has('STALE'))
-    return result('stale','УСТАРЕВШИЕ ДАННЫЕ','#ffc247','NUT сообщает, что данные устарели. Последние значения показаны только для справки.');
+    return result('stale','УСТАРЕВШИЕ ДАННЫЕ','var(--t-warn)','NUT сообщает, что данные устарели. Последние значения показаны только для справки.');
   if(driver==='stopped'||has('NOCOMM')||has('COMMBAD')||!flags.length||/NOT SUPPORTED|NOT AVAILABLE|DRIVER NOT CONNECTED|ERROR|UNKNOWN/.test(upper))
-    return result('nocomm','НЕТ СВЯЗИ','#86a6bd','Нет связи с драйвером ИБП. Проверьте службу NUT и подключение устройства.');
-  if(has('OFF'))return result('off','ВЫКЛЮЧЕН','#ff5d6c');
-  if(has('RB'))return result('replace','ЗАМЕНИТЕ БАТАРЕЮ','#ff5d6c');
-  if(has('FSD')||has('LB')||(hasCharge&&value<20))return result('low','НИЗКИЙ ЗАРЯД','#ff5d6c');
-  if(has('OVER'))return result('overload','ПЕРЕГРУЗКА','#ff5d6c');
-  if(has('OB')||has('DISCHRG'))return result('onbattery','ОТ БАТАРЕИ','#ffc247');
-  if(has('OL'))return result('online','ONLINE','#3df5b0');
-  return result('unknown','НЕТ ДАННЫХ','#86a6bd','NUT вернул неизвестное состояние: '+raw);
+    return result('nocomm','НЕТ СВЯЗИ','var(--t-muted)','Нет связи с драйвером ИБП. Проверьте службу NUT и подключение устройства.');
+  if(has('OFF'))return result('off','ВЫКЛЮЧЕН','var(--t-bad)');
+  if(has('RB'))return result('replace','ЗАМЕНИТЕ БАТАРЕЮ','var(--t-bad)');
+  if(has('FSD')||has('LB')||(hasCharge&&value<20))return result('low','НИЗКИЙ ЗАРЯД','var(--t-bad)');
+  if(has('OVER'))return result('overload','ПЕРЕГРУЗКА','var(--t-bad)');
+  if(has('OB')||has('DISCHRG'))return result('onbattery','ОТ БАТАРЕИ','var(--t-warn)');
+  if(has('OL'))return result('online','ONLINE','var(--t-ok)');
+  return result('unknown','НЕТ ДАННЫХ','var(--t-muted)','NUT вернул неизвестное состояние: '+raw);
 }
 function renderUps(u,state){
   var badge=u.querySelector('.badge');
@@ -1196,7 +1229,7 @@ var journalReload=setupJournal();
 setupMaintenance();
 function setupUps(){
   var box=document.createElement('section');box.className='panel';
-  var field=function(n,label,type){return '<label style="display:block;font-size:13px">'+label+'<input name="'+n+'" type="'+(type||'text')+'" autocomplete="'+(type?'new-password':'off')+'" style="display:block;width:100%;margin-top:4px;padding:10px;border-radius:8px;border:1px solid #1d3b52;background:#07131f;color:#eaf6ff"></label>'};
+  var field=function(n,label,type){return '<label style="display:block;font-size:13px">'+label+'<input name="'+n+'" type="'+(type||'text')+'" autocomplete="'+(type?'new-password':'off')+'" style="display:block;width:100%;margin-top:4px;padding:10px;border-radius:8px;border:1px solid var(--t-line);background:var(--t-bg);color:var(--t-text)"></label>'};
   box.innerHTML='<details><summary style="cursor:pointer;font-size:20px">Добавить ИБП</summary>'+
     '<p class="maintenance-note">Только удалённые серверы NUT, подготовленные командой <code>install-nut.sh node</code>.</p>'+
     '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px">'+
@@ -1244,7 +1277,7 @@ function setupUps(){
 }
 function setupLocal(){
   var box=document.createElement('section');box.className='panel';
-  var css='padding:10px;border-radius:8px;border:1px solid #1d3b52;background:#07131f;color:#eaf6ff';
+  var css='padding:10px;border-radius:8px;border:1px solid var(--t-line);background:var(--t-bg);color:var(--t-text)';
   box.innerHTML='<h2 style="font-weight:400">USB-ИБП этого сервера</h2><p class="maintenance-note">Во время подключения службы NUT кратко перезапустятся.</p>'+
     '<input type="password" class="pw" placeholder="Ваш пароль от панели" autocomplete="new-password" style="'+css+'"> <button type="button" class="maintenance-button">Найти устройства</button>'+
     '<div class="maintenance-status" role="status"></div><div class="found"></div>';
@@ -1287,9 +1320,9 @@ function setupLocal(){
 function setupLayout(){
   var main=document.querySelector('main'),cards=[].slice.call(main.querySelectorAll('.ups[data-ups]'));
   var style=document.createElement('style');
-  style.textContent='main{max-width:1240px}[hidden]{display:none!important}.bar-ux{position:sticky;top:0;z-index:5;display:flex;flex-wrap:wrap;gap:8px;padding:12px 0;margin-bottom:16px;background:#0b1c2c}'+
-    '.bar-ux button,.bar-ux input,.bar-ux select{padding:9px 16px;border-radius:99px;border:1px solid #1d3b52;background:#0e2233;color:#eaf6ff;font:inherit}'+
-    '.bar-ux button[aria-pressed="true"]{border-color:#3df5b0;color:#3df5b0}.bar-ux input{flex:1;min-width:180px}'+
+  style.textContent='main{max-width:1240px}[hidden]{display:none!important}.bar-ux{position:sticky;top:0;z-index:5;display:flex;flex-wrap:wrap;gap:8px;padding:12px 0;margin-bottom:16px;background:var(--t-bar)}'+
+    '.bar-ux button,.bar-ux input,.bar-ux select{padding:9px 16px;border-radius:99px;border:1px solid var(--t-line);background:var(--t-panel);color:var(--t-text);font:inherit}'+
+    '.bar-ux button[aria-pressed="true"]{border-color:var(--t-ok);color:var(--t-ok)}.bar-ux input{flex:1;min-width:180px}'+
     '.grid-ux{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(360px,100%),1fr));gap:16px;margin-bottom:24px}.grid-ux .ups{margin:0}.summary-item{cursor:pointer}';
   document.head.appendChild(style);
   var bar=document.createElement('nav');bar.className='bar-ux';
@@ -1327,7 +1360,7 @@ function setupLayout(){
 setupUps();
 function setupExtra(){
   var main=document.querySelector('main'),footer=document.querySelector('footer');
-  var css='display:block;width:100%;max-width:520px;margin:4px 0 12px;padding:10px;border-radius:8px;border:1px solid #1d3b52;background:#07131f;color:#eaf6ff';
+  var css='display:block;width:100%;max-width:520px;margin:4px 0 12px;padding:10px;border-radius:8px;border:1px solid var(--t-line);background:var(--t-bg);color:var(--t-text)';
   function panel(own,html){var s=document.createElement('section');s.className='panel';s.dataset.own=own;s.innerHTML=html;main.insertBefore(s,footer);return s}
   var field=function(n,label,type){return '<label>'+label+'<input name="'+n+'" type="'+type+'" autocomplete="new-password" style="'+css+'"></label>'};
   var tg=panel('telegram','<h2 style="font-weight:400;margin-bottom:12px">Уведомления в Telegram</h2>'+
@@ -1336,7 +1369,7 @@ function setupExtra(){
     '<div class="maintenance-actions"><button type="button" class="maintenance-button" data-a="tg_save">Сохранить</button><button type="button" class="maintenance-button" data-a="tg_test">Отправить тест</button></div>'+
     '<div class="maintenance-status" role="status"></div>');
   panel('about','<h2 style="font-weight:400">О проекте</h2><p style="margin:12px 0">Веб-мониторинг ИБП на базе Network UPS Tools: несколько серверов, уведомления в Telegram, история отключений и резервное копирование.</p>'+
-    '<p>Версия панели: __VERSION__</p><p style="margin-top:8px"><a href="https://github.com/lukomsky85/install-nut" target="_blank" rel="noopener" style="color:#3df5b0">Репозиторий на GitHub</a></p>');
+    '<p>Версия панели: __VERSION__</p><p style="margin-top:8px"><a href="https://github.com/lukomsky85/install-nut" target="_blank" rel="noopener" style="color:var(--t-ok)">Репозиторий на GitHub</a></p>');
   var status=tg.querySelector('.maintenance-status'),input=function(n){return tg.querySelector('[name="'+n+'"]')};
   function send(data){
     return fetch('/nut-maintenance',{cache:'no-store'}).then(function(r){return r.json()}).then(function(p){
@@ -1428,7 +1461,7 @@ document.addEventListener('click',function(e){if(e.target.closest('[data-tab],#r
       row.dataset.id=id;
       row.textContent=(item[0]==='ups'?'ИБП ':'Узел ')+item[1]+' ';
       input.value=label(item[0],item[1])||'';input.maxLength=60;input.placeholder='Что питает, например: Серверная стойка';
-      input.style.cssText='width:min(360px,100%);padding:10px;margin:4px 8px 4px 0;border-radius:8px;border:1px solid #1d3b52;background:#07131f;color:#eaf6ff';
+      input.style.cssText='width:min(360px,100%);padding:10px;margin:4px 8px 4px 0;border-radius:8px;border:1px solid var(--t-line);background:var(--t-bg);color:var(--t-text)';
       button.type='button';button.className='maintenance-button';button.textContent='Сохранить';
       button.addEventListener('click',function(){save(item[0],item[1],input.value.trim(),status)});
       row.appendChild(input);row.appendChild(button);row.appendChild(status);editor.appendChild(row);
@@ -1466,11 +1499,11 @@ document.addEventListener('click',function(e){if(e.target.closest('[data-tab],#r
       if(!p.latest||!newer(p.latest,current)||document.getElementById('update-note'))return;
       var note=document.createElement('p');
       note.id='update-note';
-      note.style.cssText='margin:0 0 16px;padding:12px 18px;border:1px solid #ffc247;border-radius:12px;color:#ffc247';
+      note.style.cssText='margin:0 0 16px;padding:12px 18px;border:1px solid var(--t-warn);border-radius:12px;color:var(--t-warn)';
       note.textContent='Доступна новая версия '+p.latest+' (установлена '+current+'). ';
       var link=document.createElement('a');
       link.href='https://github.com/lukomsky85/install-nut/blob/main/CHANGELOG.md';
-      link.target='_blank';link.rel='noopener';link.textContent='Что нового';link.style.color='#3df5b0';
+      link.target='_blank';link.rel='noopener';link.textContent='Что нового';link.style.color='var(--t-ok)';
       note.appendChild(link);
       var main=document.querySelector('main'),header=main.querySelector('header');
       header.parentNode.insertBefore(note,header.nextSibling);
@@ -1495,16 +1528,16 @@ cat > /etc/nut/upsstats-single.html <<'HTML_ONE'
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Мониторинг ИБП</title><link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%230e2233'/><path d='M18 3 7 18h8l-2 11 12-16h-8z' fill='%233df5b0'/></svg>">
 <style>
-:root{--bg:#07131f;--panel:#0e2233;--line:#1d3b52;--text:#eaf6ff;--muted:#86a6bd;--c:#3df5b0}
+:root{--bg:var(--t-bg);--panel:var(--t-panel);--line:var(--t-line);--text:var(--t-text);--muted:var(--t-muted);--c:var(--t-ok)}
 *{box-sizing:border-box;margin:0;padding:0}
 [hidden]{display:none!important}
 body{font:16px/1.5 "Segoe UI",system-ui,Roboto,sans-serif;color:var(--text);min-height:100vh;padding:clamp(16px,4vw,48px);
- background:radial-gradient(circle at 50% -10%,#17405c,transparent 60%),var(--bg)}
+ background:radial-gradient(circle at 50% -10%,var(--t-glow),transparent 60%),var(--bg)}
 main{max-width:980px;margin:auto}
 header{display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;align-items:end;margin-bottom:28px}
 h1{font-size:clamp(24px,4vw,36px);font-weight:300;letter-spacing:-.02em}
 .date{color:var(--muted);font-variant-numeric:tabular-nums}
-.ups{--c:#3df5b0;background:linear-gradient(160deg,#122b40,var(--panel) 55%);border:1px solid var(--line);border-top:3px solid var(--c);
+.ups{--c:var(--t-ok);background:linear-gradient(160deg,var(--t-panel2),var(--panel) 55%);border:1px solid var(--line);border-top:3px solid var(--c);
  border-radius:24px;padding:clamp(18px,3vw,32px);margin-bottom:24px;box-shadow:0 24px 60px #0007}
 .top{display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;align-items:center}
 .name a{color:var(--text);font-size:22px;font-weight:600;text-decoration:none}
@@ -1514,7 +1547,7 @@ h1{font-size:clamp(24px,4vw,36px);font-weight:300;letter-spacing:-.02em}
 .dot{width:9px;height:9px;border-radius:50%;background:var(--c);box-shadow:0 0 12px 3px var(--c)}
 .body{display:flex;flex-wrap:wrap;gap:32px;align-items:center;margin-top:28px}
 .ring{--p:0;width:220px;height:220px;margin:auto;border-radius:50%;display:grid;place-items:center;
- background:radial-gradient(closest-side,var(--panel) 80%,transparent 81% 99%,var(--panel)),conic-gradient(var(--c) calc(var(--p)*1%),#1a3348 0);
+ background:radial-gradient(closest-side,var(--panel) 80%,transparent 81% 99%,var(--panel)),conic-gradient(var(--c) calc(var(--p)*1%),var(--t-track) 0);
  filter:drop-shadow(0 0 18px #0008)}
 .ring div{text-align:center;color:var(--muted);font-size:14px}
 .ring b{display:block;color:var(--text);font-size:56px;font-weight:200;line-height:1.1;font-variant-numeric:tabular-nums}
@@ -1523,18 +1556,18 @@ h1{font-size:clamp(24px,4vw,36px);font-weight:300;letter-spacing:-.02em}
 .s span{display:block;color:var(--muted);font-size:14px}
 .s b{font-size:28px;font-weight:400;font-variant-numeric:tabular-nums}
 .s small{font-size:15px;color:var(--muted);margin-left:4px}
-.bar{height:5px;background:#1a3348;border-radius:9px;overflow:hidden;margin-top:6px}
+.bar{height:5px;background:var(--t-track);border-radius:9px;overflow:hidden;margin-top:6px}
 .bar i{display:block;height:100%;width:0;background:var(--c)}
 footer{text-align:center;color:var(--muted);font-size:13px}
 footer a{color:var(--muted)}
 .charts{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px;margin-top:24px}
 .chart{color:var(--muted);font-size:13px}
-.chart svg{display:block;width:100%;height:80px;margin-top:4px;background:#0a1b2a;border-radius:8px}
+.chart svg{display:block;width:100%;height:80px;margin-top:4px;background:var(--t-chart);border-radius:8px}
 .chart path{fill:none;stroke:var(--c);stroke-width:2;stroke-linecap:round;vector-effect:non-scaling-stroke}
 .history{margin-top:24px}
 .history-head{display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;align-items:center;margin-bottom:12px;color:var(--muted);font-size:14px}
 .range-switch{display:flex;flex-wrap:wrap;gap:6px}
-.range-switch button{border:1px solid var(--line);border-radius:99px;padding:5px 12px;background:#0a1b2a;color:var(--muted);font:inherit;cursor:pointer}
+.range-switch button{border:1px solid var(--line);border-radius:99px;padding:5px 12px;background:var(--t-chart);color:var(--muted);font:inherit;cursor:pointer}
 .range-switch button:hover,.range-switch button:focus-visible{border-color:var(--c);color:var(--text);outline:none}
 .range-switch button[aria-pressed="true"]{border-color:var(--c);color:var(--c)}
 .chart-status{margin:10px 0;color:var(--muted);font-size:13px}
@@ -1550,7 +1583,7 @@ footer a{color:var(--muted)}
 .node-host{font-weight:600;overflow-wrap:anywhere}
 .node-meta{color:var(--muted);font-size:13px;white-space:nowrap}
 .node-state{font-weight:600;white-space:nowrap}
-.node-state.online{color:#3df5b0}.node-state.degraded,.node-state.stale{color:#ffc247}.node-state.offline{color:#ff5d6c}
+.node-state.online{color:var(--t-ok)}.node-state.degraded,.node-state.stale{color:var(--t-warn)}.node-state.offline{color:var(--t-bad)}
 .compact{padding:16px 20px;margin-bottom:12px}
 .compact-main{display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;align-items:center}
 .compact-metrics{display:flex;gap:36px;margin-top:12px}
@@ -1560,29 +1593,29 @@ footer a{color:var(--muted)}
 .compact-metrics small{margin-left:4px;color:var(--muted)}
 .compact-bar{margin-top:10px}
 .ups.is-stale .compact-metrics{opacity:.62}
-.panel{background:linear-gradient(160deg,#122b40,var(--panel) 55%);border:1px solid var(--line);border-radius:24px;padding:clamp(18px,3vw,32px);margin-bottom:24px}
+.panel{background:linear-gradient(160deg,var(--t-panel2),var(--panel) 55%);border:1px solid var(--line);border-radius:24px;padding:clamp(18px,3vw,32px);margin-bottom:24px}
 .journal-tabs{margin-bottom:16px}
 .telegram-log h2{font-size:20px;font-weight:500}
 .telegram-log label{display:flex;align-items:center;gap:8px}
-.telegram-log select{border:1px solid var(--line);border-radius:9px;padding:7px 10px;background:#0a1b2a;color:var(--text);font:inherit}
+.telegram-log select{border:1px solid var(--line);border-radius:9px;padding:7px 10px;background:var(--t-chart);color:var(--text);font:inherit}
 .delivery-list{overflow-x:auto}
 .delivery-table{width:100%;border-collapse:collapse;text-align:left;font-size:13px}
 .delivery-table th,.delivery-table td{padding:10px 8px;border-bottom:1px solid var(--line);vertical-align:top}
 .delivery-table th{color:var(--muted);font-weight:500}
 .delivery-table td:last-child{max-width:260px;overflow-wrap:anywhere}
 .delivery-status{font-weight:600}
-.delivery-status.sent{color:#3df5b0}.delivery-status.failed{color:#ff5d6c}.delivery-status.pending,.delivery-status.sending{color:#ffc247}.delivery-status.skipped{color:#86a6bd}
+.delivery-status.sent{color:var(--t-ok)}.delivery-status.failed{color:var(--t-bad)}.delivery-status.pending,.delivery-status.sending{color:var(--t-warn)}.delivery-status.skipped{color:var(--t-muted)}
 #live-status{display:block;margin-top:6px}
 .maintenance-note{color:var(--muted);font-size:13px;max-width:760px}
 .maintenance-actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:16px}
-.maintenance-button{border:1px solid var(--line);border-radius:10px;padding:10px 16px;background:#0a1b2a;color:var(--text);font:inherit;cursor:pointer}
+.maintenance-button{border:1px solid var(--line);border-radius:10px;padding:10px 16px;background:var(--t-chart);color:var(--text);font:inherit;cursor:pointer}
 .maintenance-button:hover,.maintenance-button:focus-visible{border-color:var(--c);outline:none}
 .maintenance-button:disabled{opacity:.55;cursor:wait}
-.maintenance-button.restore{border-color:#80652d}
+.maintenance-button.restore{border-color:var(--t-warnline)}
 .maintenance-status{min-height:20px;margin-top:12px;color:var(--muted);font-size:13px;overflow-wrap:anywhere}
-.maintenance-status.error{color:#ff5d6c}.maintenance-status.success{color:#3df5b0}
+.maintenance-status.error{color:var(--t-bad)}.maintenance-status.success{color:var(--t-ok)}
 
-.freshness{margin-top:18px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;color:var(--muted);background:#0a1b2a}
+.freshness{margin-top:18px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;color:var(--muted);background:var(--t-chart)}
 .ups.is-stale .stats,.ups.is-stale .ring{opacity:.62}
 </style>
 <style media="(max-width:600px)">
@@ -1623,6 +1656,39 @@ footer a{color:var(--muted)}
  .delivery-table td[data-label]::before{content:attr(data-label);display:block;color:var(--muted);font-size:11px;margin-bottom:2px}
  .freshness{font-size:14px}
 </style>
+<style>
+:root{--t-ok:#3df5b0;--t-bad:#ff5d6c;--t-line:#1d3b52;--t-text:#eaf6ff;--t-warn:#ffc247;--t-chart:#0a1b2a;--t-bg:#07131f;--t-muted:#86a6bd;--t-panel:#0e2233;--t-track:#1a3348;--t-panel2:#122b40;--t-glow:#17405c;--t-warnline:#80652d;--t-bar:#0b1c2c}
+html[data-theme="light"]{--t-ok:#087f5b;--t-bad:#c92a3d;--t-line:#d5dee8;--t-text:#15202b;--t-warn:#a15c00;--t-chart:#eef3f8;--t-bg:#f4f7fa;--t-muted:#5a6b7b;--t-panel:#ffffff;--t-track:#e1e8f0;--t-panel2:#ffffff;--t-glow:#dcebf7;--t-warnline:#e6c27a;--t-bar:#f4f7fa;color-scheme:light}
+html[data-theme="telegram"]{--t-ok:#5fd06a;--t-bad:#ec6a6a;--t-line:#243442;--t-text:#f5f5f5;--t-warn:#f0b64e;--t-chart:#1d2a39;--t-bg:#0e1621;--t-muted:#8a9bab;--t-panel:#17212b;--t-track:#242f3d;--t-panel2:#17212b;--t-glow:#0e1621;--t-warnline:#7a6230;--t-bar:#0e1621}
+html[data-theme="telegram"] body{background:var(--t-bg);font-family:-apple-system,Roboto,"Segoe UI",sans-serif}
+html[data-theme="telegram"] .panel,html[data-theme="telegram"] .ups,html[data-theme="telegram"] .fleet-summary,html[data-theme="telegram"] form{border:0;border-radius:12px;box-shadow:none;background:var(--t-panel)}
+html[data-theme="telegram"] .ups{border-left:4px solid var(--c)}
+html[data-theme="telegram"] button{border-radius:10px;border-color:#5288c1;background:#2b5278;color:#fff}
+html[data-theme="telegram"] .bar-ux button{background:transparent;border-color:transparent;color:var(--t-muted)}
+html[data-theme="telegram"] .bar-ux button[aria-pressed="true"]{background:#2b5278;color:#fff}
+html[data-theme="telegram"] a{color:#6ab2f2}
+</style>
+<script>
+(function(){
+  var root=document.documentElement,theme='dark';
+  try{theme=localStorage.getItem('nut-theme')||theme}catch(e){}
+  root.dataset.theme=theme;
+  document.addEventListener('DOMContentLoaded',function(){
+    var header=document.querySelector('header');
+    if(!header)return;
+    var select=document.createElement('select');
+    select.setAttribute('aria-label','Цветовая тема');
+    select.style.cssText='padding:7px 12px;border-radius:99px;border:1px solid var(--t-line);background:var(--t-panel);color:var(--t-text);font:inherit';
+    [['dark','Тёмная'],['light','Светлая'],['telegram','Telegram']].forEach(function(t){select.add(new Option(t[1],t[0]))});
+    select.value=root.dataset.theme;
+    select.addEventListener('change',function(){
+      root.dataset.theme=select.value;
+      try{localStorage.setItem('nut-theme',select.value)}catch(e){}
+    });
+    header.appendChild(select);
+  });
+})();
+</script>
 </head>
 <body>
 <main>
@@ -1630,7 +1696,7 @@ footer a{color:var(--muted)}
 <header>
   <h1>Мониторинг ИБП</h1>
   <div class="date">@DATE %d.%m.%Y %H:%M:%S@</div>
-  <a href="/nut-logout" style="color:#eaf6ff;border:1px solid #1d3b52;border-radius:99px;padding:6px 18px;text-decoration:none">Выйти</a>
+  <a href="/nut-logout" style="color:var(--t-text);border:1px solid var(--t-line);border-radius:99px;padding:6px 18px;text-decoration:none">Выйти</a>
 </header>
 
 <section class="ups" data-ups="@HOST@">
@@ -1658,7 +1724,7 @@ footer a{color:var(--muted)}
   <div class="freshness" role="status" aria-live="polite" hidden></div>
 </section>
 
-<section id="batt" data-status="@VAR ups.status@" data-charge="@VAR battery.charge@" style="background:#0e2233;border:1px solid #1d3b52;border-radius:24px;padding:24px;margin-bottom:24px">
+<section id="batt" data-status="@VAR ups.status@" data-charge="@VAR battery.charge@" style="background:var(--t-panel);border:1px solid var(--t-line);border-radius:24px;padding:24px;margin-bottom:24px">
 <h2 style="font-weight:400">Состояние батареи</h2>
 <div class="stats">
 <div class="s"><span>Сейчас</span><b id="bstate">—</b></div>
@@ -1678,7 +1744,7 @@ footer a{color:var(--muted)}
   var t=has('RB')?'Требуется замена':has('LB')?'Низкий заряд':(has('OB')||has('DISCHRG'))?'Разряжается':
     has('CHRG')?'Заряжается':!has('OL')?'Нет данных':parseFloat(b.dataset.charge)>=99?'Заряжена':'От сети';
   var el=document.getElementById('bstate');el.textContent=t;
-  if(has('RB')||has('LB'))el.style.color='#ff5d6c';
+  if(has('RB')||has('LB'))el.style.color='var(--t-bad)';
   b.querySelectorAll('.s').forEach(function(x){var v=x.querySelector('b').textContent.trim();
     if(v==='—'||v==='Not supported')x.style.display='none';});
 })();
@@ -1693,16 +1759,16 @@ function nutClassify(rawStatus,driverState,charge){
   var value=Number(charge),hasCharge=isFinite(value);
   function result(kind,label,color,note){return {kind:kind,label:label,color:color,note:note||'',stale:!!note}}
   if(driver.indexOf('reconnect')!==-1||has('DATASTALE')||has('STALE'))
-    return result('stale','УСТАРЕВШИЕ ДАННЫЕ','#ffc247','NUT сообщает, что данные устарели. Последние значения показаны только для справки.');
+    return result('stale','УСТАРЕВШИЕ ДАННЫЕ','var(--t-warn)','NUT сообщает, что данные устарели. Последние значения показаны только для справки.');
   if(driver==='stopped'||has('NOCOMM')||has('COMMBAD')||!flags.length||/NOT SUPPORTED|NOT AVAILABLE|DRIVER NOT CONNECTED|ERROR|UNKNOWN/.test(upper))
-    return result('nocomm','НЕТ СВЯЗИ','#86a6bd','Нет связи с драйвером ИБП. Проверьте службу NUT и подключение устройства.');
-  if(has('OFF'))return result('off','ВЫКЛЮЧЕН','#ff5d6c');
-  if(has('RB'))return result('replace','ЗАМЕНИТЕ БАТАРЕЮ','#ff5d6c');
-  if(has('FSD')||has('LB')||(hasCharge&&value<20))return result('low','НИЗКИЙ ЗАРЯД','#ff5d6c');
-  if(has('OVER'))return result('overload','ПЕРЕГРУЗКА','#ff5d6c');
-  if(has('OB')||has('DISCHRG'))return result('onbattery','ОТ БАТАРЕИ','#ffc247');
-  if(has('OL'))return result('online','ONLINE','#3df5b0');
-  return result('unknown','НЕТ ДАННЫХ','#86a6bd','NUT вернул неизвестное состояние: '+raw);
+    return result('nocomm','НЕТ СВЯЗИ','var(--t-muted)','Нет связи с драйвером ИБП. Проверьте службу NUT и подключение устройства.');
+  if(has('OFF'))return result('off','ВЫКЛЮЧЕН','var(--t-bad)');
+  if(has('RB'))return result('replace','ЗАМЕНИТЕ БАТАРЕЮ','var(--t-bad)');
+  if(has('FSD')||has('LB')||(hasCharge&&value<20))return result('low','НИЗКИЙ ЗАРЯД','var(--t-bad)');
+  if(has('OVER'))return result('overload','ПЕРЕГРУЗКА','var(--t-bad)');
+  if(has('OB')||has('DISCHRG'))return result('onbattery','ОТ БАТАРЕИ','var(--t-warn)');
+  if(has('OL'))return result('online','ONLINE','var(--t-ok)');
+  return result('unknown','НЕТ ДАННЫХ','var(--t-muted)','NUT вернул неизвестное состояние: '+raw);
 }
 function renderUps(u,state){
   var badge=u.querySelector('.badge');
@@ -2104,7 +2170,7 @@ document.addEventListener('click',function(e){if(e.target.closest('[data-tab],#r
       row.dataset.id=id;
       row.textContent=(item[0]==='ups'?'ИБП ':'Узел ')+item[1]+' ';
       input.value=label(item[0],item[1])||'';input.maxLength=60;input.placeholder='Что питает, например: Серверная стойка';
-      input.style.cssText='width:min(360px,100%);padding:10px;margin:4px 8px 4px 0;border-radius:8px;border:1px solid #1d3b52;background:#07131f;color:#eaf6ff';
+      input.style.cssText='width:min(360px,100%);padding:10px;margin:4px 8px 4px 0;border-radius:8px;border:1px solid var(--t-line);background:var(--t-bg);color:var(--t-text)';
       button.type='button';button.className='maintenance-button';button.textContent='Сохранить';
       button.addEventListener('click',function(){save(item[0],item[1],input.value.trim(),status)});
       row.appendChild(input);row.appendChild(button);row.appendChild(status);editor.appendChild(row);
@@ -3123,15 +3189,48 @@ def sign(exp):
 PAGE = """<!DOCTYPE html><html lang="ru"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Вход</title><link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%230e2233'/><path d='M18 3 7 18h8l-2 11 12-16h-8z' fill='%233df5b0'/></svg>">
 <style>
-body{margin:0;min-height:100vh;display:grid;place-items:center;font:16px system-ui,sans-serif;color:#eaf6ff;background:radial-gradient(circle at 50% 0,#17405c,#07131f 65%)}
-form{width:min(340px,88vw);padding:32px;background:#0e2233;border:1px solid #1d3b52;border-top:3px solid #3df5b0;border-radius:24px;box-shadow:0 24px 60px #0007}
+:root{--t-ok:#3df5b0;--t-bad:#ff5d6c;--t-line:#1d3b52;--t-text:#eaf6ff;--t-warn:#ffc247;--t-chart:#0a1b2a;--t-bg:#07131f;--t-muted:#86a6bd;--t-panel:#0e2233;--t-track:#1a3348;--t-panel2:#122b40;--t-glow:#17405c;--t-warnline:#80652d;--t-bar:#0b1c2c}
+html[data-theme="light"]{--t-ok:#087f5b;--t-bad:#c92a3d;--t-line:#d5dee8;--t-text:#15202b;--t-warn:#a15c00;--t-chart:#eef3f8;--t-bg:#f4f7fa;--t-muted:#5a6b7b;--t-panel:#ffffff;--t-track:#e1e8f0;--t-panel2:#ffffff;--t-glow:#dcebf7;--t-warnline:#e6c27a;--t-bar:#f4f7fa;color-scheme:light}
+html[data-theme="telegram"]{--t-ok:#5fd06a;--t-bad:#ec6a6a;--t-line:#243442;--t-text:#f5f5f5;--t-warn:#f0b64e;--t-chart:#1d2a39;--t-bg:#0e1621;--t-muted:#8a9bab;--t-panel:#17212b;--t-track:#242f3d;--t-panel2:#17212b;--t-glow:#0e1621;--t-warnline:#7a6230;--t-bar:#0e1621}
+html[data-theme="telegram"] body{background:var(--t-bg);font-family:-apple-system,Roboto,"Segoe UI",sans-serif}
+html[data-theme="telegram"] .panel,html[data-theme="telegram"] .ups,html[data-theme="telegram"] .fleet-summary,html[data-theme="telegram"] form{border:0;border-radius:12px;box-shadow:none;background:var(--t-panel)}
+html[data-theme="telegram"] .ups{border-left:4px solid var(--c)}
+html[data-theme="telegram"] button{border-radius:10px;border-color:#5288c1;background:#2b5278;color:#fff}
+html[data-theme="telegram"] .bar-ux button{background:transparent;border-color:transparent;color:var(--t-muted)}
+html[data-theme="telegram"] .bar-ux button[aria-pressed="true"]{background:#2b5278;color:#fff}
+html[data-theme="telegram"] a{color:#6ab2f2}
+</style>
+<script>
+(function(){
+  var root=document.documentElement,theme='dark';
+  try{theme=localStorage.getItem('nut-theme')||theme}catch(e){}
+  root.dataset.theme=theme;
+  document.addEventListener('DOMContentLoaded',function(){
+    var header=document.querySelector('header');
+    if(!header)return;
+    var select=document.createElement('select');
+    select.setAttribute('aria-label','Цветовая тема');
+    select.style.cssText='padding:7px 12px;border-radius:99px;border:1px solid var(--t-line);background:var(--t-panel);color:var(--t-text);font:inherit';
+    [['dark','Тёмная'],['light','Светлая'],['telegram','Telegram']].forEach(function(t){select.add(new Option(t[1],t[0]))});
+    select.value=root.dataset.theme;
+    select.addEventListener('change',function(){
+      root.dataset.theme=select.value;
+      try{localStorage.setItem('nut-theme',select.value)}catch(e){}
+    });
+    header.appendChild(select);
+  });
+})();
+</script>
+<style>
+body{margin:0;min-height:100vh;display:grid;place-items:center;font:16px system-ui,sans-serif;color:var(--t-text);background:radial-gradient(circle at 50% 0,var(--t-glow),var(--t-bg) 65%)}
+form{width:min(340px,88vw);padding:32px;background:var(--t-panel);border:1px solid var(--t-line);border-top:3px solid var(--t-ok);border-radius:24px;box-shadow:0 24px 60px #0007}
 h1{font-weight:300;margin:0 0 20px;text-align:center}
-label{display:block;color:#86a6bd;font-size:14px;margin-top:14px}
+label{display:block;color:var(--t-muted);font-size:14px;margin-top:14px}
 input,button{box-sizing:border-box;width:100%;padding:12px;margin-top:6px;border-radius:10px;font:inherit}
-input{background:#07131f;color:#eaf6ff;border:1px solid #1d3b52}
-input:focus{outline:2px solid #3df5b0}
-button{margin-top:22px;border:0;background:#3df5b0;color:#07131f;font-weight:600;cursor:pointer}
-p{color:#ff5d6c;text-align:center;margin:14px 0 0}
+input{background:var(--t-bg);color:var(--t-text);border:1px solid var(--t-line)}
+input:focus{outline:2px solid var(--t-ok)}
+button{margin-top:22px;border:0;background:var(--t-ok);color:var(--t-bg);font-weight:600;cursor:pointer}
+p{color:var(--t-bad);text-align:center;margin:14px 0 0}
 </style>
 <form method="post" action="/nut-login"><h1>Мониторинг ИБП</h1>
 <label>Логин<input name="user" autocomplete="username" required autofocus></label>
