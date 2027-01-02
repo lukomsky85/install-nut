@@ -3,7 +3,7 @@
 set -euo pipefail
 [ "$EUID" -eq 0 ] || { echo "Запустите через sudo"; exit 1; }
 
-VERSION="0.15.0"
+VERSION="0.16.0"
 VERSION_FILE=/etc/nut/web-dashboard-version
 
 usage() {
@@ -805,29 +805,28 @@ footer a{color:var(--muted)}
  .freshness{font-size:14px}
 </style>
 <style>
-:root{--t-ok:#3df5b0;--t-bad:#ff5d6c;--t-line:#1d3b52;--t-text:#eaf6ff;--t-warn:#ffc247;--t-chart:#0a1b2a;--t-bg:#07131f;--t-muted:#86a6bd;--t-panel:#0e2233;--t-track:#1a3348;--t-panel2:#122b40;--t-glow:#17405c;--t-warnline:#80652d;--t-bar:#0b1c2c}
-html[data-theme="light"]{--t-ok:#087f5b;--t-bad:#c92a3d;--t-line:#d5dee8;--t-text:#15202b;--t-warn:#a15c00;--t-chart:#eef3f8;--t-bg:#f4f7fa;--t-muted:#5a6b7b;--t-panel:#ffffff;--t-track:#e1e8f0;--t-panel2:#ffffff;--t-glow:#dcebf7;--t-warnline:#e6c27a;--t-bar:#f4f7fa;color-scheme:light}
-html[data-theme="telegram"]{--t-ok:#5fd06a;--t-bad:#ec6a6a;--t-line:#243442;--t-text:#f5f5f5;--t-warn:#f0b64e;--t-chart:#1d2a39;--t-bg:#0e1621;--t-muted:#8a9bab;--t-panel:#17212b;--t-track:#242f3d;--t-panel2:#17212b;--t-glow:#0e1621;--t-warnline:#7a6230;--t-bar:#0e1621}
-html[data-theme="telegram"] body{background:var(--t-bg);font-family:-apple-system,Roboto,"Segoe UI",sans-serif}
-html[data-theme="telegram"] .panel,html[data-theme="telegram"] .ups,html[data-theme="telegram"] .fleet-summary,html[data-theme="telegram"] form{border:0;border-radius:12px;box-shadow:none;background:var(--t-panel)}
-html[data-theme="telegram"] .ups{border-left:4px solid var(--c)}
-html[data-theme="telegram"] button{border-radius:10px;border-color:#5288c1;background:#2b5278;color:#fff}
-html[data-theme="telegram"] .bar-ux button{background:transparent;border-color:transparent;color:var(--t-muted)}
-html[data-theme="telegram"] .bar-ux button[aria-pressed="true"]{background:#2b5278;color:#fff}
-html[data-theme="telegram"] a{color:#6ab2f2}
+:root{--t-ok:#5fd06a;--t-bad:#ec6a6a;--t-line:#243442;--t-text:#f5f5f5;--t-warn:#f0b64e;--t-chart:#1d2a39;--t-bg:#0e1621;--t-muted:#8a9bab;--t-panel:#17212b;--t-track:#242f3d;--t-panel2:#17212b;--t-glow:#0e1621;--t-warnline:#7a6230;--t-bar:#0e1621;--t-link:#6ab2f2;--t-button:#2b5278;color-scheme:dark}
+html[data-theme="light"]{--t-ok:#2e8b3e;--t-bad:#cc3d3d;--t-line:#dfe5ea;--t-text:#111b21;--t-warn:#a86400;--t-chart:#f3f6f9;--t-bg:#eef1f4;--t-muted:#6d7f8f;--t-panel:#ffffff;--t-track:#e4e9ee;--t-panel2:#ffffff;--t-glow:#eef1f4;--t-warnline:#e6c27a;--t-bar:#eef1f4;--t-link:#1c75c9;--t-button:#2481cc;color-scheme:light}
+html body{background:var(--t-bg);font-family:-apple-system,Roboto,"Segoe UI",sans-serif}
+html .panel,html .ups,html .fleet-summary,html form{border:0;border-radius:12px;box-shadow:none;background:var(--t-panel)}
+html .ups{border-left:4px solid var(--c)}
+html button{border-radius:10px;border-color:var(--t-button);background:var(--t-button);color:#fff}
+html .bar-ux button{background:transparent;border-color:transparent;color:var(--t-muted)}
+html .bar-ux button[aria-pressed="true"]{background:var(--t-button);color:#fff}
+html a{color:var(--t-link)}
 </style>
 <script>
 (function(){
   var root=document.documentElement,theme='dark';
   try{theme=localStorage.getItem('nut-theme')||theme}catch(e){}
-  root.dataset.theme=theme;
+  root.dataset.theme=theme==='light'?'light':'dark';
   document.addEventListener('DOMContentLoaded',function(){
     var header=document.querySelector('header');
     if(!header)return;
     var select=document.createElement('select');
     select.setAttribute('aria-label','Цветовая тема');
     select.style.cssText='padding:7px 12px;border-radius:99px;border:1px solid var(--t-line);background:var(--t-panel);color:var(--t-text);font:inherit';
-    [['dark','Тёмная'],['light','Светлая'],['telegram','Telegram']].forEach(function(t){select.add(new Option(t[1],t[0]))});
+    [['dark','Тёмная'],['light','Светлая']].forEach(function(t){select.add(new Option(t[1],t[0]))});
     select.value=root.dataset.theme;
     select.addEventListener('change',function(){
       root.dataset.theme=select.value;
@@ -1494,20 +1493,36 @@ document.addEventListener('click',function(e){if(e.target.closest('[data-tab],#r
     for(var i=0;i<3;i++){var d=(+x[i]||0)-(+y[i]||0);if(d)return d>0}
     return false;
   }
-  function check(){
-    fetch('/nut-update',{cache:'no-store'}).then(function(r){if(!r.ok)throw 0;return r.json()}).then(function(p){
-      if(!p.latest||!newer(p.latest,current)||document.getElementById('update-note'))return;
-      var note=document.createElement('p');
-      note.id='update-note';
-      note.style.cssText='margin:0 0 16px;padding:12px 18px;border:1px solid var(--t-warn);border-radius:12px;color:var(--t-warn)';
-      note.textContent='Доступна новая версия '+p.latest+' (установлена '+current+'). ';
-      var link=document.createElement('a');
-      link.href='https://github.com/lukomsky85/install-nut/blob/main/CHANGELOG.md';
-      link.target='_blank';link.rel='noopener';link.textContent='Что нового';link.style.color='var(--t-ok)';
-      note.appendChild(link);
-      var main=document.querySelector('main'),header=main.querySelector('header');
-      header.parentNode.insertBefore(note,header.nextSibling);
-    }).catch(function(){});
+  var about=document.querySelector('[data-own="about"]'),line=null;
+  if(about){
+    line=document.createElement('p');line.style.marginTop='12px';
+    var button=document.createElement('button');
+    button.type='button';button.className='maintenance-button';button.textContent='Проверить обновления';
+    button.style.marginTop='8px';
+    button.addEventListener('click',function(){line.textContent='Проверяю…';check(true)});
+    about.appendChild(line);about.appendChild(button);
+  }
+  function banner(latest){
+    if(document.getElementById('update-note'))return;
+    var note=document.createElement('p');
+    note.id='update-note';
+    note.style.cssText='margin:0 0 16px;padding:12px 18px;border:1px solid var(--t-warn);border-radius:12px;color:var(--t-warn)';
+    note.textContent='Доступна новая версия '+latest+' (установлена '+current+'). ';
+    var link=document.createElement('a');
+    link.href='https://github.com/lukomsky85/install-nut/blob/main/CHANGELOG.md';
+    link.target='_blank';link.rel='noopener';link.textContent='Что нового';
+    note.appendChild(link);
+    var header=document.querySelector('main header');
+    header.parentNode.insertBefore(note,header.nextSibling);
+  }
+  function check(force){
+    fetch('/nut-update'+(force?'?force=1':''),{cache:'no-store'}).then(function(r){
+      if(!r.ok)throw new Error('HTTP '+r.status);return r.json();
+    }).then(function(p){
+      var fresh=p.latest&&newer(p.latest,current);
+      if(fresh)banner(p.latest);
+      if(line)line.textContent=p.error?p.error:fresh?'Доступна версия '+p.latest:'Обновлений нет. Последняя на GitHub: '+p.latest;
+    }).catch(function(e){if(line)line.textContent='Не удалось проверить обновления: '+e.message});
   }
   check();setInterval(check,3600000);
 })();
@@ -1657,29 +1672,28 @@ footer a{color:var(--muted)}
  .freshness{font-size:14px}
 </style>
 <style>
-:root{--t-ok:#3df5b0;--t-bad:#ff5d6c;--t-line:#1d3b52;--t-text:#eaf6ff;--t-warn:#ffc247;--t-chart:#0a1b2a;--t-bg:#07131f;--t-muted:#86a6bd;--t-panel:#0e2233;--t-track:#1a3348;--t-panel2:#122b40;--t-glow:#17405c;--t-warnline:#80652d;--t-bar:#0b1c2c}
-html[data-theme="light"]{--t-ok:#087f5b;--t-bad:#c92a3d;--t-line:#d5dee8;--t-text:#15202b;--t-warn:#a15c00;--t-chart:#eef3f8;--t-bg:#f4f7fa;--t-muted:#5a6b7b;--t-panel:#ffffff;--t-track:#e1e8f0;--t-panel2:#ffffff;--t-glow:#dcebf7;--t-warnline:#e6c27a;--t-bar:#f4f7fa;color-scheme:light}
-html[data-theme="telegram"]{--t-ok:#5fd06a;--t-bad:#ec6a6a;--t-line:#243442;--t-text:#f5f5f5;--t-warn:#f0b64e;--t-chart:#1d2a39;--t-bg:#0e1621;--t-muted:#8a9bab;--t-panel:#17212b;--t-track:#242f3d;--t-panel2:#17212b;--t-glow:#0e1621;--t-warnline:#7a6230;--t-bar:#0e1621}
-html[data-theme="telegram"] body{background:var(--t-bg);font-family:-apple-system,Roboto,"Segoe UI",sans-serif}
-html[data-theme="telegram"] .panel,html[data-theme="telegram"] .ups,html[data-theme="telegram"] .fleet-summary,html[data-theme="telegram"] form{border:0;border-radius:12px;box-shadow:none;background:var(--t-panel)}
-html[data-theme="telegram"] .ups{border-left:4px solid var(--c)}
-html[data-theme="telegram"] button{border-radius:10px;border-color:#5288c1;background:#2b5278;color:#fff}
-html[data-theme="telegram"] .bar-ux button{background:transparent;border-color:transparent;color:var(--t-muted)}
-html[data-theme="telegram"] .bar-ux button[aria-pressed="true"]{background:#2b5278;color:#fff}
-html[data-theme="telegram"] a{color:#6ab2f2}
+:root{--t-ok:#5fd06a;--t-bad:#ec6a6a;--t-line:#243442;--t-text:#f5f5f5;--t-warn:#f0b64e;--t-chart:#1d2a39;--t-bg:#0e1621;--t-muted:#8a9bab;--t-panel:#17212b;--t-track:#242f3d;--t-panel2:#17212b;--t-glow:#0e1621;--t-warnline:#7a6230;--t-bar:#0e1621;--t-link:#6ab2f2;--t-button:#2b5278;color-scheme:dark}
+html[data-theme="light"]{--t-ok:#2e8b3e;--t-bad:#cc3d3d;--t-line:#dfe5ea;--t-text:#111b21;--t-warn:#a86400;--t-chart:#f3f6f9;--t-bg:#eef1f4;--t-muted:#6d7f8f;--t-panel:#ffffff;--t-track:#e4e9ee;--t-panel2:#ffffff;--t-glow:#eef1f4;--t-warnline:#e6c27a;--t-bar:#eef1f4;--t-link:#1c75c9;--t-button:#2481cc;color-scheme:light}
+html body{background:var(--t-bg);font-family:-apple-system,Roboto,"Segoe UI",sans-serif}
+html .panel,html .ups,html .fleet-summary,html form{border:0;border-radius:12px;box-shadow:none;background:var(--t-panel)}
+html .ups{border-left:4px solid var(--c)}
+html button{border-radius:10px;border-color:var(--t-button);background:var(--t-button);color:#fff}
+html .bar-ux button{background:transparent;border-color:transparent;color:var(--t-muted)}
+html .bar-ux button[aria-pressed="true"]{background:var(--t-button);color:#fff}
+html a{color:var(--t-link)}
 </style>
 <script>
 (function(){
   var root=document.documentElement,theme='dark';
   try{theme=localStorage.getItem('nut-theme')||theme}catch(e){}
-  root.dataset.theme=theme;
+  root.dataset.theme=theme==='light'?'light':'dark';
   document.addEventListener('DOMContentLoaded',function(){
     var header=document.querySelector('header');
     if(!header)return;
     var select=document.createElement('select');
     select.setAttribute('aria-label','Цветовая тема');
     select.style.cssText='padding:7px 12px;border-radius:99px;border:1px solid var(--t-line);background:var(--t-panel);color:var(--t-text);font:inherit';
-    [['dark','Тёмная'],['light','Светлая'],['telegram','Telegram']].forEach(function(t){select.add(new Option(t[1],t[0]))});
+    [['dark','Тёмная'],['light','Светлая']].forEach(function(t){select.add(new Option(t[1],t[0]))});
     select.value=root.dataset.theme;
     select.addEventListener('change',function(){
       root.dataset.theme=select.value;
@@ -3189,29 +3203,28 @@ def sign(exp):
 PAGE = """<!DOCTYPE html><html lang="ru"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Вход</title><link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%230e2233'/><path d='M18 3 7 18h8l-2 11 12-16h-8z' fill='%233df5b0'/></svg>">
 <style>
-:root{--t-ok:#3df5b0;--t-bad:#ff5d6c;--t-line:#1d3b52;--t-text:#eaf6ff;--t-warn:#ffc247;--t-chart:#0a1b2a;--t-bg:#07131f;--t-muted:#86a6bd;--t-panel:#0e2233;--t-track:#1a3348;--t-panel2:#122b40;--t-glow:#17405c;--t-warnline:#80652d;--t-bar:#0b1c2c}
-html[data-theme="light"]{--t-ok:#087f5b;--t-bad:#c92a3d;--t-line:#d5dee8;--t-text:#15202b;--t-warn:#a15c00;--t-chart:#eef3f8;--t-bg:#f4f7fa;--t-muted:#5a6b7b;--t-panel:#ffffff;--t-track:#e1e8f0;--t-panel2:#ffffff;--t-glow:#dcebf7;--t-warnline:#e6c27a;--t-bar:#f4f7fa;color-scheme:light}
-html[data-theme="telegram"]{--t-ok:#5fd06a;--t-bad:#ec6a6a;--t-line:#243442;--t-text:#f5f5f5;--t-warn:#f0b64e;--t-chart:#1d2a39;--t-bg:#0e1621;--t-muted:#8a9bab;--t-panel:#17212b;--t-track:#242f3d;--t-panel2:#17212b;--t-glow:#0e1621;--t-warnline:#7a6230;--t-bar:#0e1621}
-html[data-theme="telegram"] body{background:var(--t-bg);font-family:-apple-system,Roboto,"Segoe UI",sans-serif}
-html[data-theme="telegram"] .panel,html[data-theme="telegram"] .ups,html[data-theme="telegram"] .fleet-summary,html[data-theme="telegram"] form{border:0;border-radius:12px;box-shadow:none;background:var(--t-panel)}
-html[data-theme="telegram"] .ups{border-left:4px solid var(--c)}
-html[data-theme="telegram"] button{border-radius:10px;border-color:#5288c1;background:#2b5278;color:#fff}
-html[data-theme="telegram"] .bar-ux button{background:transparent;border-color:transparent;color:var(--t-muted)}
-html[data-theme="telegram"] .bar-ux button[aria-pressed="true"]{background:#2b5278;color:#fff}
-html[data-theme="telegram"] a{color:#6ab2f2}
+:root{--t-ok:#5fd06a;--t-bad:#ec6a6a;--t-line:#243442;--t-text:#f5f5f5;--t-warn:#f0b64e;--t-chart:#1d2a39;--t-bg:#0e1621;--t-muted:#8a9bab;--t-panel:#17212b;--t-track:#242f3d;--t-panel2:#17212b;--t-glow:#0e1621;--t-warnline:#7a6230;--t-bar:#0e1621;--t-link:#6ab2f2;--t-button:#2b5278;color-scheme:dark}
+html[data-theme="light"]{--t-ok:#2e8b3e;--t-bad:#cc3d3d;--t-line:#dfe5ea;--t-text:#111b21;--t-warn:#a86400;--t-chart:#f3f6f9;--t-bg:#eef1f4;--t-muted:#6d7f8f;--t-panel:#ffffff;--t-track:#e4e9ee;--t-panel2:#ffffff;--t-glow:#eef1f4;--t-warnline:#e6c27a;--t-bar:#eef1f4;--t-link:#1c75c9;--t-button:#2481cc;color-scheme:light}
+html body{background:var(--t-bg);font-family:-apple-system,Roboto,"Segoe UI",sans-serif}
+html .panel,html .ups,html .fleet-summary,html form{border:0;border-radius:12px;box-shadow:none;background:var(--t-panel)}
+html .ups{border-left:4px solid var(--c)}
+html button{border-radius:10px;border-color:var(--t-button);background:var(--t-button);color:#fff}
+html .bar-ux button{background:transparent;border-color:transparent;color:var(--t-muted)}
+html .bar-ux button[aria-pressed="true"]{background:var(--t-button);color:#fff}
+html a{color:var(--t-link)}
 </style>
 <script>
 (function(){
   var root=document.documentElement,theme='dark';
   try{theme=localStorage.getItem('nut-theme')||theme}catch(e){}
-  root.dataset.theme=theme;
+  root.dataset.theme=theme==='light'?'light':'dark';
   document.addEventListener('DOMContentLoaded',function(){
     var header=document.querySelector('header');
     if(!header)return;
     var select=document.createElement('select');
     select.setAttribute('aria-label','Цветовая тема');
     select.style.cssText='padding:7px 12px;border-radius:99px;border:1px solid var(--t-line);background:var(--t-panel);color:var(--t-text);font:inherit';
-    [['dark','Тёмная'],['light','Светлая'],['telegram','Telegram']].forEach(function(t){select.add(new Option(t[1],t[0]))});
+    [['dark','Тёмная'],['light','Светлая']].forEach(function(t){select.add(new Option(t[1],t[0]))});
     select.value=root.dataset.theme;
     select.addEventListener('change',function(){
       root.dataset.theme=select.value;
@@ -3240,26 +3253,28 @@ p{color:var(--t-bad);text-align:center;margin:14px 0 0}
 UPS_LOCK = __import__("threading").Lock()
 
 UPDATE_URL = "https://raw.githubusercontent.com/lukomsky85/install-nut/main/install-nut.sh"
-UPDATE_CACHE = {"until": 0, "latest": ""}
+UPDATE_CACHE = {"checked": 0, "latest": "", "error": ""}
 
 
-def latest_version():
+def update_status(force=False):
     # Только проверка: ничего не скачивается для запуска и не устанавливается.
     if os.path.exists("/etc/nut/no-update-check"):
-        return ""
-    if time.time() < UPDATE_CACHE["until"]:
-        return UPDATE_CACHE["latest"]
-    UPDATE_CACHE["until"] = time.time() + 900
+        return {"latest": "", "error": "Проверка отключена файлом /etc/nut/no-update-check", "checked": 0}
+    age = time.time() - UPDATE_CACHE["checked"]
+    if age < 60 or (not force and age < (900 if UPDATE_CACHE["error"] else 3600)):
+        return dict(UPDATE_CACHE)
+    UPDATE_CACHE["checked"] = int(time.time())
     try:
         with __import__("urllib.request").request.urlopen(UPDATE_URL, timeout=5) as response:
             head = response.read(4096).decode("utf-8", errors="ignore")
         found = next((line[9:-1] for line in head.splitlines()
                       if line.startswith('VERSION="') and line.endswith('"')), "")
-        if found and all(part.isdigit() for part in found.split(".")):
-            UPDATE_CACHE.update(until=time.time() + 21600, latest=found)
-    except (OSError, ValueError):
-        pass
-    return UPDATE_CACHE["latest"]
+        if not found or not all(part.isdigit() for part in found.split(".")):
+            raise ValueError("в файле нет номера версии")
+        UPDATE_CACHE.update(latest=found, error="")
+    except (OSError, ValueError) as exc:
+        UPDATE_CACHE["error"] = "GitHub недоступен: " + str(getattr(exc, "reason", exc))[:120]
+    return dict(UPDATE_CACHE)
 
 
 class H(BaseHTTPRequestHandler):
@@ -3373,10 +3388,10 @@ class H(BaseHTTPRequestHandler):
         self.send(202, json.dumps({"status": "started"}), content_type="application/json; charset=utf-8")
 
     def do_GET(self):
-        if self.path == "/nut-update":
+        if self.path in ("/nut-update", "/nut-update?force=1"):
             if not self.valid():
                 return self.send(401)
-            return self.send(200, json.dumps({"latest": latest_version()}),
+            return self.send(200, json.dumps(update_status(self.path.endswith("force=1")), ensure_ascii=False),
                              content_type="application/json; charset=utf-8")
         if self.path == "/nut-names":
             if not self.valid():
