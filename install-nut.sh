@@ -3,7 +3,7 @@
 set -euo pipefail
 [ "$EUID" -eq 0 ] || { echo "Запустите через sudo"; exit 1; }
 
-VERSION="0.16.0"
+VERSION="0.17.0"
 VERSION_FILE=/etc/nut/web-dashboard-version
 
 usage() {
@@ -814,6 +814,7 @@ html button{border-radius:10px;border-color:var(--t-button);background:var(--t-b
 html .bar-ux button{background:transparent;border-color:transparent;color:var(--t-muted)}
 html .bar-ux button[aria-pressed="true"]{background:var(--t-button);color:#fff}
 html a{color:var(--t-link)}
+html #theme-toggle{display:inline-grid;place-items:center;width:40px;height:40px;padding:0;border-radius:50%;cursor:pointer;border:1px solid var(--t-line);background:var(--t-panel);color:var(--t-text)}
 </style>
 <script>
 (function(){
@@ -823,16 +824,24 @@ html a{color:var(--t-link)}
   document.addEventListener('DOMContentLoaded',function(){
     var header=document.querySelector('header');
     if(!header)return;
-    var select=document.createElement('select');
-    select.setAttribute('aria-label','Цветовая тема');
-    select.style.cssText='padding:7px 12px;border-radius:99px;border:1px solid var(--t-line);background:var(--t-panel);color:var(--t-text);font:inherit';
-    [['dark','Тёмная'],['light','Светлая']].forEach(function(t){select.add(new Option(t[1],t[0]))});
-    select.value=root.dataset.theme;
-    select.addEventListener('change',function(){
-      root.dataset.theme=select.value;
-      try{localStorage.setItem('nut-theme',select.value)}catch(e){}
+    var button=document.createElement('button');
+    button.type='button';button.id='theme-toggle';
+    var svg='<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">';
+    var sun=svg+'<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4 12H2M22 12h-2M5 5l1.5 1.5M17.5 17.5 19 19M19 5l-1.5 1.5M6.5 17.5 5 19"/></svg>';
+    var moon=svg+'<path d="M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10z"/></svg>';
+    function draw(){
+      var light=root.dataset.theme==='light';
+      button.innerHTML=light?moon:sun;
+      button.title=light?'Тёмная тема':'Светлая тема';
+      button.setAttribute('aria-label',button.title);
+    }
+    button.addEventListener('click',function(){
+      root.dataset.theme=root.dataset.theme==='light'?'dark':'light';
+      try{localStorage.setItem('nut-theme',root.dataset.theme)}catch(e){}
+      draw();
     });
-    header.appendChild(select);
+    draw();
+    header.appendChild(button);
   });
 })();
 </script>
@@ -1681,6 +1690,7 @@ html button{border-radius:10px;border-color:var(--t-button);background:var(--t-b
 html .bar-ux button{background:transparent;border-color:transparent;color:var(--t-muted)}
 html .bar-ux button[aria-pressed="true"]{background:var(--t-button);color:#fff}
 html a{color:var(--t-link)}
+html #theme-toggle{display:inline-grid;place-items:center;width:40px;height:40px;padding:0;border-radius:50%;cursor:pointer;border:1px solid var(--t-line);background:var(--t-panel);color:var(--t-text)}
 </style>
 <script>
 (function(){
@@ -1690,16 +1700,24 @@ html a{color:var(--t-link)}
   document.addEventListener('DOMContentLoaded',function(){
     var header=document.querySelector('header');
     if(!header)return;
-    var select=document.createElement('select');
-    select.setAttribute('aria-label','Цветовая тема');
-    select.style.cssText='padding:7px 12px;border-radius:99px;border:1px solid var(--t-line);background:var(--t-panel);color:var(--t-text);font:inherit';
-    [['dark','Тёмная'],['light','Светлая']].forEach(function(t){select.add(new Option(t[1],t[0]))});
-    select.value=root.dataset.theme;
-    select.addEventListener('change',function(){
-      root.dataset.theme=select.value;
-      try{localStorage.setItem('nut-theme',select.value)}catch(e){}
+    var button=document.createElement('button');
+    button.type='button';button.id='theme-toggle';
+    var svg='<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">';
+    var sun=svg+'<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4 12H2M22 12h-2M5 5l1.5 1.5M17.5 17.5 19 19M19 5l-1.5 1.5M6.5 17.5 5 19"/></svg>';
+    var moon=svg+'<path d="M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10z"/></svg>';
+    function draw(){
+      var light=root.dataset.theme==='light';
+      button.innerHTML=light?moon:sun;
+      button.title=light?'Тёмная тема':'Светлая тема';
+      button.setAttribute('aria-label',button.title);
+    }
+    button.addEventListener('click',function(){
+      root.dataset.theme=root.dataset.theme==='light'?'dark':'light';
+      try{localStorage.setItem('nut-theme',root.dataset.theme)}catch(e){}
+      draw();
     });
-    header.appendChild(select);
+    draw();
+    header.appendChild(button);
   });
 })();
 </script>
@@ -3212,6 +3230,7 @@ html button{border-radius:10px;border-color:var(--t-button);background:var(--t-b
 html .bar-ux button{background:transparent;border-color:transparent;color:var(--t-muted)}
 html .bar-ux button[aria-pressed="true"]{background:var(--t-button);color:#fff}
 html a{color:var(--t-link)}
+html #theme-toggle{display:inline-grid;place-items:center;width:40px;height:40px;padding:0;border-radius:50%;cursor:pointer;border:1px solid var(--t-line);background:var(--t-panel);color:var(--t-text)}
 </style>
 <script>
 (function(){
@@ -3221,16 +3240,24 @@ html a{color:var(--t-link)}
   document.addEventListener('DOMContentLoaded',function(){
     var header=document.querySelector('header');
     if(!header)return;
-    var select=document.createElement('select');
-    select.setAttribute('aria-label','Цветовая тема');
-    select.style.cssText='padding:7px 12px;border-radius:99px;border:1px solid var(--t-line);background:var(--t-panel);color:var(--t-text);font:inherit';
-    [['dark','Тёмная'],['light','Светлая']].forEach(function(t){select.add(new Option(t[1],t[0]))});
-    select.value=root.dataset.theme;
-    select.addEventListener('change',function(){
-      root.dataset.theme=select.value;
-      try{localStorage.setItem('nut-theme',select.value)}catch(e){}
+    var button=document.createElement('button');
+    button.type='button';button.id='theme-toggle';
+    var svg='<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">';
+    var sun=svg+'<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4 12H2M22 12h-2M5 5l1.5 1.5M17.5 17.5 19 19M19 5l-1.5 1.5M6.5 17.5 5 19"/></svg>';
+    var moon=svg+'<path d="M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10z"/></svg>';
+    function draw(){
+      var light=root.dataset.theme==='light';
+      button.innerHTML=light?moon:sun;
+      button.title=light?'Тёмная тема':'Светлая тема';
+      button.setAttribute('aria-label',button.title);
+    }
+    button.addEventListener('click',function(){
+      root.dataset.theme=root.dataset.theme==='light'?'dark':'light';
+      try{localStorage.setItem('nut-theme',root.dataset.theme)}catch(e){}
+      draw();
     });
-    header.appendChild(select);
+    draw();
+    header.appendChild(button);
   });
 })();
 </script>
